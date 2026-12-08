@@ -11,7 +11,8 @@ permissions:
 
 jobs:
   smoke:
-    runs-on: ubuntu-latest
+    # pinned: Playwright 1.56 doesn't ship Chromium for newer Ubuntu images
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
