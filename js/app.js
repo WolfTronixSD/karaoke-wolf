@@ -256,9 +256,11 @@
   const eng = new window.KWAudio.Engine();
   const mic = new window.KWPitch.Mic(eng);
   const rec = { mr: null, chunks: [], url: null, linkedSource: null };
+  const extFor = (type) => ((type || '').includes('ogg') ? 'ogg' : (type || '').includes('mp4') ? 'm4a' : 'webm');
 
   function applyVolumes() {
-    eng.setGuideVolume(settings.guideVol);
+    // Listen mode keeps the guide singer loud enough to learn from.
+    eng.setGuideVolume(cur && cur.listen ? Math.max(0.9, settings.guideVol) : settings.guideVol);
     eng.setBackingVolume(settings.bandVol);
   }
 
@@ -270,7 +272,14 @@
       toast('🎤 Mic on! Sing your heart out.', true);
       return true;
     } catch (e) {
-      toast('🙉 Could not open the mic. Check your browser permissions.', true);
+      const why = {
+        NotAllowedError: '🙉 Mic blocked. Allow the microphone for this site in your browser settings, then tap 🎤 again.',
+        SecurityError: '🙉 Mic blocked. Allow the microphone for this site in your browser settings, then tap 🎤 again.',
+        NotFoundError: '🎤 No microphone found. Plug one in (or pair your headset) and try again.',
+        NotReadableError: '🎤 Another app is using the mic. Close it and try again.',
+        InsecureContext: '🔒 The mic only works on https:// or localhost.',
+      }[e && e.name];
+      toast(why || '🙉 Could not open the mic. Check your browser permissions.', true);
       updateMicButton();
       return false;
     }
@@ -285,6 +294,8 @@
     const b = $('#btn-mic');
     b.setAttribute('aria-pressed', String(mic.on));
     $('.mic-label', b).textContent = mic.on ? 'Mic on' : 'Mic off';
+    const tu = $('#tu-status');
+    if (tu) tu.textContent = mic.on ? '🎤 Slide your voice onto the line' : '🎤 Turn on the mic, then sing the note';
   }
 
   // Saved takes live in IndexedDB so they survive a reload (memory if that fails).
@@ -314,6 +325,7 @@
         const req = fn(t.objectStore('takes'));
         t.oncomplete = () => res(req.result === undefined ? true : req.result);
         t.onerror = () => rej(t.error);
+        t.onabort = () => rej(t.error || new Error('aborted'));
       });
     }
     return {
@@ -398,7 +410,11 @@
         if (!extra) toast('📼 Take saved! Hear it any time in 🎧 Takes.', true);
         if (screen === 'takes') renderTakes();
       });
-      cb && cb(URL.createObjectURL(blob));
+      if (!cb) return;
+      if (rec.url) URL.revokeObjectURL(rec.url);
+      rec.url = URL.createObjectURL(blob);
+      rec.ext = extFor(blob.type);
+      cb(rec.url);
     };
     if (mr.state === 'paused') mr.resume();
     mr.stop();
@@ -406,10 +422,13 @@
 
   const fmtSecs = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
   let takeUrls = [];
+  let takesRender = 0;
   async function renderTakes() {
+    const ticket = ++takesRender;
+    const list = await takesDB.list();
+    if (ticket !== takesRender) return; // a newer render is on its way
     takeUrls.forEach((u) => URL.revokeObjectURL(u));
     takeUrls = [];
-    const list = await takesDB.list();
     const box = $('#takes-list');
     box.innerHTML = '';
     $('#takes-empty').hidden = list.length > 0;
@@ -431,7 +450,7 @@
       $('audio', el).src = url;
       const dl = $('.dl', el);
       dl.href = url;
-      dl.download = `karaoke-wolf-${t.songId}-${new Date(t.date).toISOString().slice(0, 16).replace(/[:T]/g, '-')}.${(t.blob.type || '').includes('ogg') ? 'ogg' : (t.blob.type || '').includes('mp4') ? 'm4a' : 'webm'}`;
+      dl.download = `karaoke-wolf-${t.songId}-${new Date(t.date).toISOString().slice(0, 16).replace(/[:T]/g, '-')}.${extFor(t.blob.type)}`;
       $('.del', el).addEventListener('click', async () => {
         if (!confirm(`Delete this take of "${t.title}"?`)) return;
         await takesDB.remove(t.id);
@@ -606,6 +625,49 @@
   }
 
   // ------------------------------------------------------------------
+  // Dialogs + the lyric sheet: move focus in, keep Tab inside, give it back
+  // ------------------------------------------------------------------
+
+  const FOCUSABLE = 'button:not([disabled]), [href], select, input, audio[controls], [tabindex]:not([tabindex="-1"])';
+  const panelReturn = {};
+  const isOpen = (id) => !$('#' + id).hidden;
+  function openPanel(id) {
+    const el = $('#' + id);
+    if (!el.hidden) return;
+    panelReturn[id] = document.activeElement;
+    el.hidden = false;
+    if (id === 'sheet') $('#btn-sheet').setAttribute('aria-expanded', 'true');
+    const card = $('.modal-card', el) || el;
+    requestAnimationFrame(() => card.focus({ preventScroll: true }));
+  }
+  function closePanel(id) {
+    const el = $('#' + id);
+    if (el.hidden) return;
+    el.hidden = true;
+    if (id === 'sheet') $('#btn-sheet').setAttribute('aria-expanded', 'false');
+    const back = panelReturn[id];
+    panelReturn[id] = null;
+    // only hand focus back if that button is still on screen
+    if (back && back.isConnected && back.offsetParent !== null && el.contains(document.activeElement)) back.focus({ preventScroll: true });
+    else if (el.contains(document.activeElement)) document.activeElement.blur();
+  }
+  // Tab cycles inside an open dialog instead of wandering behind it.
+  addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return;
+    const open = ['settings', 'results'].find(isOpen);
+    if (!open) return;
+    const items = $$(FOCUSABLE, $('#' + open)).filter((x) => x.offsetParent !== null);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const inside = $('#' + open).contains(document.activeElement);
+    if (e.shiftKey && (document.activeElement === first || !inside)) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (document.activeElement === last || !inside)) { e.preventDefault(); first.focus(); }
+  });
+  // Clicking the dimmed backdrop closes Settings (Results stay until you pick).
+  $('#settings').addEventListener('click', (e) => { if (e.target.id === 'settings') closePanel('settings'); });
+
+  // ------------------------------------------------------------------
   // Screens + home
   // ------------------------------------------------------------------
 
@@ -613,10 +675,13 @@
   function show(name) {
     if (screen === 'stage' && name !== 'stage') stopPlayback();
     if (screen === 'lab' && name !== 'lab') { matchStop(); toggleDrone(false); }
-    if (name !== 'stage') $('#sheet').hidden = true;
+    if (name !== 'stage') closePanel('sheet');
     screen = name;
     $$('.screen').forEach((s) => s.classList.toggle('active', s.id === 'screen-' + name));
-    $$('.nav-btn[data-go]').forEach((b) => b.classList.toggle('active', b.dataset.go === name));
+    $$('.nav-btn[data-go]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.go === name);
+      if (b.dataset.go === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
     if (name === 'home') renderHome();
     if (name === 'badges') renderBadges();
     if (name === 'takes') renderTakes();
@@ -817,7 +882,6 @@
       document.body.classList.add('listening');
       $('#btn-listen').setAttribute('aria-pressed', 'true');
       play(0);
-      eng.setGuideVolume(Math.max(0.9, settings.guideVol));
       mc('👂 Listen mode: just listen to how it goes. Your turn next!', true);
     } else {
       document.body.classList.remove('listening');
@@ -838,6 +902,10 @@
 
   function stopPlayback() {
     pause();
+    if (cur && cur.preview) {
+      cur.preview = null;
+      eng.stopAll();
+    }
     recSave();
     document.body.classList.remove('hype');
   }
@@ -1252,6 +1320,7 @@
       }
       word.appendChild(sp);
       s.el = isCur ? sp : null;
+      s.spot = null;
       if (!s.glue || k === line.syls.length - 1) {
         if (s.breath && isCur) {
           const br = document.createElement('span');
@@ -1299,16 +1368,19 @@
       }
     }
 
-    // bouncing wolf: hops from syllable to syllable, riding on the pitch dots
-    const box = $('#lyrics').getBoundingClientRect();
+    // bouncing wolf: hops from syllable to syllable, riding on the pitch dots.
+    // Syllable positions are measured once per line (offsets ignore the line's
+    // slide-in animation) instead of forcing a layout on every frame.
     const ball = $('#ball');
     const sy = line.syls;
     let k = sy.findIndex((s) => beat < s.end);
     if (k < 0) k = sy.length - 1;
     const spot = (s) => {
-      const r = s.el.getBoundingClientRect();
-      const h = parseFloat(s.el.style.getPropertyValue('--h')) || 0;
-      return { x: r.left + r.width / 2 - box.left - 16, y: r.top - box.top - 52 - h * 22 };
+      if (!s.spot) {
+        const h = parseFloat(s.el.style.getPropertyValue('--h')) || 0;
+        s.spot = { x: s.el.offsetLeft + s.el.offsetWidth / 2 - 16, y: s.el.offsetTop - 52 - h * 22 };
+      }
+      return s.spot;
     };
     if (sy[k] && sy[k].el) {
       const s = sy[k];
@@ -1333,11 +1405,17 @@
     ball.classList.toggle('onpitch', !!cur.onPitch);
 
     // countdown dots before a line that starts after a pause
-    const dots = $$('#countdown i');
+    const dots = countdownDots;
     const rem = line.start - beat;
     const showDots = (li === 0 || line.gapBefore >= 2) && rem > 0 && rem <= 3;
     dots.forEach((d, i) => d.classList.toggle('on', showDots && i < Math.ceil(rem)));
   }
+
+  const countdownDots = $$('#countdown i');
+  // Re-measure the bouncing wolf's stepping stones when the layout changes.
+  const forgetSpots = () => { if (cur) cur.song.syls.forEach((s) => { s.spot = null; }); };
+  addEventListener('resize', forgetSpots);
+  if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', forgetSpots);
 
   function updateCountIn(beat) {
     const el = $('#countin');
@@ -1357,24 +1435,24 @@
     cur.song.lines.forEach((l) => {
       const li = document.createElement('li');
       li.dataset.i = l.i;
-      li.textContent = l.text;
-      const acc = document.createElement('span');
-      acc.className = 'acc';
-      li.appendChild(acc);
       const hear = document.createElement('button');
       hear.className = 'hear';
       hear.textContent = '🔊';
       hear.title = 'Hear this line';
-      hear.addEventListener('click', (e) => {
-        e.stopPropagation();
-        previewLine(l);
-      });
-      li.prepend(hear);
-      li.addEventListener('click', () => {
+      hear.setAttribute('aria-label', `Hear line ${l.i + 1}`);
+      hear.addEventListener('click', () => previewLine(l));
+      const go = document.createElement('button');
+      go.className = 'go';
+      go.textContent = l.text;
+      go.title = 'Sing from this line';
+      go.addEventListener('click', () => {
         seekTo(l.start - cur.song.bpb);
         if (cur.loopLine != null) cur.loopLine = l.i;
         if (!P.playing) togglePlay();
       });
+      const acc = document.createElement('span');
+      acc.className = 'acc';
+      li.append(hear, go, acc);
       ol.appendChild(li);
     });
   }
@@ -1531,6 +1609,7 @@
     if (url) {
       $('#rs-audio').src = url;
       $('#rs-download').href = url;
+      $('#rs-download').download = `karaoke-wolf-${song.id}.${rec.ext || 'webm'}`;
     }
     cur.result = { acc: res.acc, grade: G.g, lineAcc: res.lineAcc };
 
@@ -1558,7 +1637,7 @@
     const h = new Date().getHours();
     if (h < 5) award('night');
 
-    $('#results').hidden = false;
+    openPanel('results');
     if (!noMic && res.acc >= 55) {
       eng.sfx('applause');
       confetti.rain(res.acc >= 90 ? 220 : 120, res.acc >= 90 ? '👑' : '🐺');
@@ -1608,18 +1687,22 @@
     if (settings.rangeLow != null) $('#rg-saved').textContent = `Songs will start in a key for ${midiName(settings.rangeLow)}–${midiName(settings.rangeHigh)}.`;
   }
 
+  let pianoOn = null;
   function labFrame(reading, dt) {
     const note = $('#tn-note');
-    $$('#tn-piano i.on').forEach((k) => k.classList.remove('on'));
+    const r = reading ? Math.round(reading.midi) : null;
+    if (r !== pianoOn) {
+      if (pianoOn != null) { const old = $(`#tn-piano i[data-m="${pianoOn}"]`); if (old) old.classList.remove('on'); }
+      const key = r != null && $(`#tn-piano i[data-m="${r}"]`);
+      if (key) key.classList.add('on');
+      pianoOn = r;
+    }
     if (reading) {
-      const r = Math.round(reading.midi);
       const cents = Math.round((reading.midi - r) * 100);
       note.textContent = midiName(r);
       note.classList.toggle('in', Math.abs(cents) < 12);
       $('#tn-hz').textContent = `${reading.freq.toFixed(1)} Hz · ${cents > 0 ? '+' : ''}${cents} cents`;
       $('#tn-needle').style.left = 50 + cents + '%';
-      const key = $(`#tn-piano i[data-m="${r}"]`);
-      if (key) key.classList.add('on');
 
       const now = performance.now();
       lab.stable.push({ t: now, m: reading.midi });
@@ -1716,14 +1799,14 @@
       const r = $('#mt-ring').getBoundingClientRect();
       confetti.burst(r.left + r.width / 2, r.top + r.height / 2, 40);
       match.listenUntil = now + 900;
-      setTimeout(() => match.active && matchNext(), 900);
+      setTimeout(() => match.active && screen === 'lab' && matchNext(), 900);
     } else if (now > match.deadline) {
       match.streak = 0;
       $('#mt-streak').textContent = 0;
       hint.textContent = `💤 Time's up! It was ${midiName(match.target)}.`;
       eng.sfx('boing');
       match.listenUntil = now + 1500;
-      setTimeout(() => match.active && matchNext(), 1500);
+      setTimeout(() => match.active && screen === 'lab' && matchNext(), 1500);
     }
   }
 
@@ -1900,7 +1983,7 @@
         } else {
           st.textContent = pick(['🎯 Nice!', '✨ Got it!', '🐺 Awoo!']) + ' Next: ' + midiName(climbNote(tune.climbPos));
         }
-        setTimeout(() => setTuneTarget(climbNote(tune.climbPos), true), 700);
+        setTimeout(() => { if (screen === 'lab' && tune.climb) setTuneTarget(climbNote(tune.climbPos), true); }, 700);
       } else {
         st.textContent = pick(['🎯 Nailed it! Try another key.', '✨ Perfectly in tune!', '🐺 AWOOO! Locked!']);
       }
@@ -1946,7 +2029,7 @@
   $$('[data-go]').forEach((b) => b.addEventListener('click', () => show(b.dataset.go)));
   $$('.chip').forEach((c) => c.addEventListener('click', () => {
     homeCat = c.dataset.cat;
-    $$('.chip').forEach((x) => x.classList.toggle('active', x === c));
+    $$('.chip').forEach((x) => { x.classList.toggle('active', x === c); x.setAttribute('aria-pressed', String(x === c)); });
     renderHome();
   }));
   $$('[data-song]').forEach((b) => b.addEventListener('click', () => openStage(byId(b.dataset.song))));
@@ -2004,8 +2087,8 @@
       singNote({ v: 'o', on: true }, m + 7, eng.now + 0.85, 0.7);
     }
   });
-  $('#btn-sheet').addEventListener('click', () => { $('#sheet').hidden = !$('#sheet').hidden; });
-  $('#sheet-close').addEventListener('click', () => { $('#sheet').hidden = true; });
+  $('#btn-sheet').addEventListener('click', () => (isOpen('sheet') ? closePanel('sheet') : openPanel('sheet')));
+  $('#sheet-close').addEventListener('click', () => closePanel('sheet'));
 
   const tempoIn = $('#in-tempo');
   tempoIn.value = Math.round(settings.tempo * 100);
@@ -2015,6 +2098,10 @@
     $('#out-tempo').textContent = tempoIn.value + '%';
     saveSettings();
     if (cur && P.playing) play(beatNow());
+    else if (cur) {
+      P.spb = 60 / (cur.song.bpm * settings.tempo);
+      cur.li = -1; // re-render the lyric line so hold marks match the new tempo
+    }
   });
 
   function changeKey(delta) {
@@ -2083,11 +2170,11 @@
   renderRange();
 
   // Results
-  $('#rs-again').addEventListener('click', () => { $('#results').hidden = true; restart(); });
-  $('#rs-takes').addEventListener('click', () => { $('#results').hidden = true; show('takes'); });
-  $('#rs-home').addEventListener('click', () => { $('#results').hidden = true; show('home'); });
+  $('#rs-again').addEventListener('click', () => { closePanel('results'); restart(); });
+  $('#rs-takes').addEventListener('click', () => { closePanel('results'); show('takes'); });
+  $('#rs-home').addEventListener('click', () => { closePanel('results'); show('home'); });
   $('#rs-practice').addEventListener('click', () => {
-    $('#results').hidden = true;
+    closePanel('results');
     const la = cur.result.lineAcc;
     const worst = la.indexOf(Math.min(...la));
     const song = cur.song;
@@ -2128,10 +2215,10 @@
     setEls.echo.checked = settings.echo;
     setEls.ding.checked = settings.ding;
     setEls.disco.checked = settings.disco;
-    $('#settings').hidden = false;
+    openPanel('settings');
   }
   $('#btn-settings').addEventListener('click', openSettings);
-  $('#set-close').addEventListener('click', () => { $('#settings').hidden = true; });
+  $('#set-close').addEventListener('click', () => closePanel('settings'));
   setEls.diff.addEventListener('change', () => { settings.difficulty = setEls.diff.value; saveSettings(); });
   setEls.octave.addEventListener('change', () => { settings.octaveFree = setEls.octave.checked; saveSettings(); });
   setEls.ding.addEventListener('change', () => { settings.ding = setEls.ding.checked; saveSettings(); });
@@ -2154,21 +2241,27 @@
     if (!confirm('Reset all scores, badges and saved keys?')) return;
     ['best', 'badges', 'done', 'keys', 'sfxCount', 'matchBest'].forEach((k) => store.set(k, k === 'badges' || k === 'done' ? [] : k === 'sfxCount' || k === 'matchBest' ? 0 : {}));
     earned.clear();
+    match.best = 0;
+    $('#mt-best').textContent = 0;
     toast('🧹 Fresh start!', true);
     renderHome();
   });
 
   // Keyboard shortcuts
   addEventListener('keydown', (e) => {
-    if (e.target.matches('input, select, textarea')) return;
     if (e.key === 'Escape') {
-      if (!$('#settings').hidden) $('#settings').hidden = true;
-      else if (!$('#results').hidden) $('#results').hidden = true;
-      else if (!$('#sheet').hidden) $('#sheet').hidden = true;
-      else if (screen !== 'home') show('home');
+      if (isOpen('settings')) closePanel('settings');
+      else if (isOpen('results')) closePanel('results');
+      else if (isOpen('sheet')) closePanel('sheet');
+      else if (screen !== 'home' && !e.target.matches('input, select, textarea')) show('home');
       return;
     }
-    if (screen !== 'stage' || !$('#results').hidden) return;
+    if (e.target.matches('input, select, textarea')) return;
+    // leave browser shortcuts (Ctrl/Cmd+R reload, etc.) alone
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (screen !== 'stage' || isOpen('results') || isOpen('settings')) return;
+    // inside the lyric sheet, Space/Enter press the focused line
+    if (isOpen('sheet') && $('#sheet').contains(e.target) && (e.key === ' ' || e.key === 'Enter')) return;
     if (e.key === ' ') { e.preventDefault(); togglePlay(); }
     else if (e.key === 'r' || e.key === 'R') restart();
     else if (e.key === 'l' || e.key === 'L') $('#btn-loop').click();
@@ -2192,7 +2285,9 @@
       : 'local build';
     const label = `v${V.version}.${V.build}`;
     const el = $('#version');
-    el.textContent = `${label} · ${fmtBuilt}`;
+    el.innerHTML = '<span class="v-num"></span><span class="v-built"></span>';
+    $('.v-num', el).textContent = label;
+    $('.v-built', el).textContent = ` · ${fmtBuilt}`;
     el.title = `Karaoke Wolf ${label}${V.commit ? ' (' + V.commit + ')' : ''}, built ${fmtBuilt}`;
     const tEl = $('#clock-time');
     const dEl = $('#clock-date');
@@ -2206,6 +2301,12 @@
   })();
 
   renderHome();
+
+  // Offline support: cache the app so it opens without a connection and can
+  // be installed to the home screen. Skipped on plain file:// pages.
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => { /* offline mode is optional */ }));
+  }
 
   // Exposed for tests and curious wolves.
   window.KaraokeWolf = { LIB, buildSong, parseTokens, noteToMidi, state: () => cur, beatNow, tune, eng };

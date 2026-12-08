@@ -384,3 +384,50 @@ body.recording .rec-badge { display: block; }
 .take audio { width: 100%; }
 .take .row { margin-top: 0; justify-content: space-between; }
 #sel-singer { padding: 4px 8px; font-size: 13px; }
+
+/* ---------- v1.5: touch, focus, notches, phones ---------- */
+/* no double-tap zoom when you hammer the soundboard or the key buttons */
+button, .btn, .sfx, .chip, input[type=range], select { touch-action: manipulation; }
+a:focus-visible, .sheet .go:focus-visible { outline: 3px solid var(--cyan); outline-offset: 2px; }
+.modal-card:focus, .sheet:focus { outline: none; }
+.topbar { padding-top: max(10px, env(safe-area-inset-top)); padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+.toasts { bottom: max(18px, env(safe-area-inset-bottom)); width: max-content; max-width: calc(100vw - 24px); }
+.toast { text-align: center; }
+.sheet { padding-top: max(16px, env(safe-area-inset-top)); padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+.screen { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+
+/* lyric sheet: numbered lines you can tab to */
+.sheet ol { list-style: none; padding-left: 0; counter-reset: line; }
+.sheet li { counter-increment: line; padding: 4px 6px; }
+.sheet li::before { content: counter(line); flex: none; min-width: 1.4em; text-align: right; color: var(--muted); font-size: 12px; }
+.sheet .go { flex: 1; text-align: left; background: none; border: 0; padding: 6px 4px; border-radius: 8px; font-weight: 700; }
+
+/* grids never get wider than a 320px phone */
+.lab-grid { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); }
+.takes-list { grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
+.song-grid { grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); }
+
+/* bigger tap targets on touch screens */
+@media (pointer: coarse) {
+  .btn.mini { min-height: 36px; padding: 6px 12px; }
+  .sheet .hear { min-width: 36px; min-height: 36px; }
+  .set-row input[type=checkbox] { width: 26px; height: 26px; }
+}
+
+/* phones: a two-row header (logo, clock, mic / page buttons) instead of three */
+@media (max-width: 720px) {
+  .topbar { flex-wrap: wrap; gap: 6px 8px; padding-bottom: 6px; }
+  .topbar::after { content: ''; order: 3; flex-basis: 100%; height: 0; }
+  .topbar nav { display: contents; }
+  .logo { order: 0; }
+  .clock { order: 1; margin: 0 auto; }
+  .mic-btn { order: 2; padding: 6px 10px; }
+  .mic-meter { width: 28px; }
+  .nav-btn { order: 4; flex: 1 1 0; justify-content: center; padding: 6px 4px; font-size: 18px; }
+}
+@media (max-width: 720px) { .v-built { display: none; } }
+@media (max-width: 430px) { .mic-label { display: none; } }
+@media (max-width: 360px) { .clock small { display: none; } }
+/* judge text stays on screen on phones and doesn't sit on top of REC */
+.judge { left: max(22%, 110px); }
+body.recording .judge { top: 40px; }

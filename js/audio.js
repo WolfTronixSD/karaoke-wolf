@@ -42,6 +42,13 @@
     return 'a';
   }
 
+  function setAudioSession(type, onlyIfAuto) {
+    try {
+      const s = navigator.audioSession;
+      if (s && (!onlyIfAuto || s.type === 'auto')) s.type = type;
+    } catch (e) { /* not supported */ }
+  }
+
   class Engine {
     constructor() {
       this.ctx = null;
@@ -50,6 +57,10 @@
 
     ensure() {
       if (!this.ctx) {
+        // On iPhone, Web Audio is muted by the silent switch unless the page
+        // says it plays media (Safari 16.4+). The mic switches this to
+        // "play-and-record" while it's on.
+        setAudioSession('playback', true);
         const AC = window.AudioContext || window.webkitAudioContext;
         let ctx;
         // "balanced" gives the audio thread a bigger buffer, so busy phones
@@ -88,7 +99,12 @@
 
         this.noise = this._noiseBuffer();
       }
-      if (this.ctx.state === 'suspended') this.ctx.resume();
+      // iOS can leave the context "interrupted" (after a call, Siri or a lock),
+      // not just "suspended", so resume anything that isn't running.
+      if (this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
+        const r = this.ctx.resume();
+        if (r && r.catch) r.catch(() => { /* needs a user gesture; the next tap will retry */ });
+      }
       return this.ctx;
     }
 
@@ -319,6 +335,7 @@
       return () => {
         g.gain.setTargetAtTime(0.0001, this.now, 0.08);
         nodes.forEach((n) => { try { n.stop(this.now + 0.4); } catch (e) { /* already stopped */ } });
+        setTimeout(() => { holder.disconnect(); g.disconnect(); }, 600);
       };
     }
 
@@ -393,13 +410,13 @@
       this._track(o, t + 0.5);
     }
 
-    kick(t, vel = 1) {
+    kick(t, vel = 1, out = this.backingGain) {
       const o = this._osc('sine', 150, t);
       o.frequency.exponentialRampToValueAtTime(42, t + 0.12);
       const g = this.ctx.createGain();
       g.gain.setValueAtTime(0.9 * vel, t);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
-      o.connect(g).connect(this.backingGain);
+      o.connect(g).connect(out);
       this._track(o, t + 0.32);
     }
 
@@ -419,13 +436,13 @@
       return g;
     }
 
-    snare(t, vel = 1) {
-      this._noise(t, 0.18, 'highpass', 1200, 0.45 * vel);
+    snare(t, vel = 1, out = this.backingGain) {
+      this._noise(t, 0.18, 'highpass', 1200, 0.45 * vel, out);
       const o = this._osc('triangle', 190, t);
       const g = this.ctx.createGain();
       g.gain.setValueAtTime(0.3 * vel, t);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
-      o.connect(g).connect(this.backingGain);
+      o.connect(g).connect(out);
       this._track(o, t + 0.12);
     }
 
@@ -497,9 +514,10 @@
           break;
         }
         case 'rimshot': {
-          this.snare(t, 0.8);
-          this.kick(t + 0.18, 0.7);
-          this.snare(t + 0.18, 0.6);
+          // soundboard drums use the sfx bus, so the Band slider can't mute them
+          this.snare(t, 0.8, out);
+          this.kick(t + 0.18, 0.7, out);
+          this.snare(t + 0.18, 0.6, out);
           const g = this._noise(t + 0.42, 1.0, 'highpass', 5000, 0.35, out);
           g.connect(this.reverb);
           break;
@@ -577,5 +595,5 @@
     }
   }
 
-  window.KWAudio = { Engine, mtof, vowelOf, SINGERS };
+  window.KWAudio = { Engine, mtof, vowelOf, SINGERS, setAudioSession };
 })();

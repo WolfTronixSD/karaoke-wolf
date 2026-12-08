@@ -39,6 +39,11 @@ Adding a song is easy: add an entry to [`js/songs.js`](js/songs.js). Each lyric 
 `syllable:Note/beats` tokens, for example `'Twin-:C4 kle:C4 twin-:G4 kle:G4 lit-:A4 tle:A4 star:G4/2'`.
 The backing band (chords, bass and drums) is generated from the melody automatically.
 
+## Offline + install
+
+Karaoke Wolf works offline once you've opened it. On a phone, use **Add to Home Screen**
+(or **Install** in Chrome/Edge) to get it as an app with its own icon.
+
 ## Run it
 
 Open `index.html` through any static web server, for example:
@@ -49,6 +54,19 @@ python3 -m http.server 8000
 ```
 
 The mic needs `localhost` or `https`. Headphones give the most accurate scoring.
+
+## Test
+
+A Playwright smoke test opens every screen and song, sings a song with a fake
+microphone to check scoring, checks phone layouts and offline mode:
+
+```sh
+python3 -m http.server 8123 &
+npm install --no-save playwright && npx playwright install chromium
+node tests/smoke.mjs http://localhost:8123/
+```
+
+It also runs on every pull request (`.github/workflows/test.yml`).
 
 ## Deploy
 
@@ -66,3 +84,5 @@ Turn it on once in **Settings → Pages → Build and deployment → Source: Git
 | 1–6 | Soundboard |
 | D | Disco lights |
 | Esc | Close / back |
+
+Shortcuts are ignored while a dialog is open or when Ctrl/Cmd/Alt is held, so browser shortcuts like reload still work.

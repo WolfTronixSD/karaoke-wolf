@@ -56,16 +56,34 @@
       this.monitor = null;
     }
 
-    async enable(opts = {}) {
+    // Turns the mic on. A second tap while the permission prompt is still up
+    // waits for the first request instead of opening another stream.
+    enable(opts = {}) {
+      if (this.on) return Promise.resolve(true);
+      if (!this._pending) this._pending = this._enable(opts).finally(() => { this._pending = null; });
+      return this._pending;
+    }
+
+    async _enable(opts) {
       const ctx = this.engine.ensure();
-      if (this.on) return true;
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: !opts.headphones,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      });
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        const err = new Error('Microphone needs https or localhost');
+        err.name = 'InsecureContext';
+        throw err;
+      }
+      window.KWAudio.setAudioSession('play-and-record');
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: !opts.headphones,
+            noiseSuppression: false,
+            autoGainControl: false,
+          },
+        });
+      } catch (err) {
+        window.KWAudio.setAudioSession('playback');
+        throw err;
+      }
       this.source = ctx.createMediaStreamSource(this.stream);
       this.analyser = ctx.createAnalyser();
       this.analyser.fftSize = 2048;
@@ -82,6 +100,7 @@
       this.stream.getTracks().forEach((t) => t.stop());
       this.source.disconnect();
       this.on = false;
+      window.KWAudio.setAudioSession('playback');
       this.level = 0;
       this.history = [];
     }

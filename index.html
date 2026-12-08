@@ -2,10 +2,19 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <title>Karaoke Wolf</title>
   <meta name="description" content="Pick a song, follow the lyrics and pitch lane, and learn to sing with live feedback.">
+  <meta name="theme-color" content="#0d0820">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Karaoke Wolf">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐺</text></svg>">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bungee&family=Nunito:wght@400;700;900&display=swap" rel="stylesheet">
@@ -23,17 +32,17 @@
       <span class="logo-wolf">🐺</span>
       <span class="logo-stack">
         <span class="logo-text">Karaoke<b>Wolf</b></span>
-        <span class="version" id="version">v1.2</span>
+        <span class="version" id="version">v1.5</span>
       </span>
     </button>
-    <div class="clock" id="clock" aria-label="Current date and time"><b id="clock-time">--:--</b><small id="clock-date"></small></div>
+    <div class="clock" id="clock"><b id="clock-time">--:--</b><small id="clock-date"></small></div>
     <nav>
       <button class="nav-btn" data-go="home">🎵 <span>Songs</span></button>
       <button class="nav-btn" data-go="lab">🧪 <span>Voice Lab</span></button>
       <button class="nav-btn" data-go="takes">🎧 <span>Takes</span></button>
       <button class="nav-btn" data-go="badges">🏅 <span>Badges</span></button>
-      <button class="nav-btn icon" id="btn-settings" aria-label="Settings">⚙️</button>
-      <button class="mic-btn" id="btn-mic" aria-pressed="false">
+      <button class="nav-btn icon" id="btn-settings" aria-label="Settings" aria-haspopup="dialog">⚙️</button>
+      <button class="mic-btn" id="btn-mic" aria-pressed="false" aria-label="Microphone">
         <span class="mic-icon">🎤</span><span class="mic-label">Mic off</span>
         <span class="mic-meter"><i></i></span>
       </button>
@@ -53,12 +62,12 @@
         </div>
       </div>
     </section>
-    <div class="chips" role="tablist">
-      <button class="chip active" data-cat="all">All songs</button>
-      <button class="chip" data-cat="classics">Classics</button>
-      <button class="chip" data-cat="originals">Wolf Originals</button>
-      <button class="chip" data-cat="rock">🎸 Rock</button>
-      <button class="chip" data-cat="warmups">Warm-ups</button>
+    <div class="chips" role="group" aria-label="Filter songs">
+      <button class="chip active" data-cat="all" aria-pressed="true">All songs</button>
+      <button class="chip" data-cat="classics" aria-pressed="false">Classics</button>
+      <button class="chip" data-cat="originals" aria-pressed="false">Wolf Originals</button>
+      <button class="chip" data-cat="rock" aria-pressed="false">🎸 Rock</button>
+      <button class="chip" data-cat="warmups" aria-pressed="false">Warm-ups</button>
     </div>
     <section id="song-grid" class="song-grid"></section>
     <footer class="foot">Songs are public domain or Karaoke Wolf originals. Tip: wear headphones for the most accurate scoring.</footer>
@@ -107,7 +116,7 @@
         <button class="btn" id="btn-hear" title="Hear the current line sung, then sing it back">🔊 Hear line</button>
         <button class="btn" id="btn-loop" aria-pressed="false">🔁 Loop line</button>
         <button class="btn" id="btn-rec" aria-pressed="false">⏺ Record</button>
-        <button class="btn" id="btn-sheet">📜 Lyrics</button>
+        <button class="btn" id="btn-sheet" aria-expanded="false" aria-controls="sheet">📜 Lyrics</button>
       </div>
       <div class="knobs">
         <label>Tempo <output id="out-tempo">100%</output>
@@ -148,10 +157,10 @@
 
   </main>
 
-  <aside class="sheet" id="sheet" hidden>
-      <div class="sheet-head"><b>Lyric sheet</b><small>Tap a line to practise from there</small><button class="btn mini" id="sheet-close">✕</button></div>
-      <ol id="sheet-lines"></ol>
-    </aside>
+  <aside class="sheet" id="sheet" hidden tabindex="-1" aria-labelledby="sheet-title">
+    <div class="sheet-head"><b id="sheet-title">Lyric sheet</b><small>Tap a line to practise from there</small><button class="btn mini" id="sheet-close" aria-label="Close lyric sheet">✕</button></div>
+    <ol id="sheet-lines"></ol>
+  </aside>
 
   <!-- VOICE LAB -->
   <main id="screen-lab" class="screen">
@@ -235,7 +244,7 @@
 
   <!-- RESULTS -->
   <div class="modal" id="results" hidden>
-    <div class="modal-card results-card">
+    <div class="modal-card results-card" role="dialog" aria-modal="true" aria-labelledby="rs-title" tabindex="-1">
       <div class="grade" id="rs-grade">A</div>
       <div class="grade-title" id="rs-title">Pack Leader</div>
       <div class="rs-quip" id="rs-quip"></div>
@@ -267,8 +276,8 @@
 
   <!-- SETTINGS -->
   <div class="modal" id="settings" hidden>
-    <div class="modal-card">
-      <h3>⚙️ Settings</h3>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="set-title" tabindex="-1">
+      <h3 id="set-title">⚙️ Settings</h3>
       <label class="set-row">Difficulty
         <select id="set-diff">
           <option value="easy">Easy (forgiving)</option>
