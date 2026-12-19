@@ -32,12 +32,13 @@
       <span class="logo-wolf">🐺</span>
       <span class="logo-stack">
         <span class="logo-text">Karaoke<b>Wolf</b></span>
-        <span class="version" id="version">v1.5</span>
+        <span class="version" id="version">v1.6</span>
       </span>
     </button>
     <div class="clock" id="clock"><b id="clock-time">--:--</b><small id="clock-date"></small></div>
     <nav>
       <button class="nav-btn" data-go="home">🎵 <span>Songs</span></button>
+      <button class="nav-btn" data-go="progress">📈 <span>Progress</span></button>
       <button class="nav-btn" data-go="lab">🧪 <span>Voice Lab</span></button>
       <button class="nav-btn" data-go="takes">🎧 <span>Takes</span></button>
       <button class="nav-btn" data-go="badges">🏅 <span>Badges</span></button>
@@ -59,14 +60,22 @@
         <div class="hero-actions">
           <button class="btn big primary" id="btn-quick">🎲 Surprise me</button>
           <button class="btn big" data-song="warmup">🏋️ Warm up first</button>
+          <button class="btn big" id="btn-party" aria-pressed="false" aria-haspopup="dialog">👥 Party mode</button>
         </div>
       </div>
+    </section>
+    <section class="daily card" aria-label="Warm-up of the day">
+      <div class="streak" id="streak" title="Days in a row you practised"><span aria-hidden="true">🔥</span><b id="streak-n">0</b><small>day streak</small></div>
+      <div class="daily-text"><b>☀️ Warm-up of the Day</b><small id="daily-name"></small><small id="daily-status"></small></div>
+      <button class="btn primary" id="btn-daily">▶ Start</button>
     </section>
     <div class="chips" role="group" aria-label="Filter songs">
       <button class="chip active" data-cat="all" aria-pressed="true">All songs</button>
       <button class="chip" data-cat="classics" aria-pressed="false">Classics</button>
       <button class="chip" data-cat="originals" aria-pressed="false">Wolf Originals</button>
       <button class="chip" data-cat="rock" aria-pressed="false">🎸 Rock</button>
+      <button class="chip" data-cat="duets" aria-pressed="false">👯 Duets</button>
+      <button class="chip" data-cat="mine" aria-pressed="false">✏️ My songs</button>
       <button class="chip" data-cat="warmups" aria-pressed="false">Warm-ups</button>
     </div>
     <section id="song-grid" class="song-grid"></section>
@@ -83,6 +92,11 @@
         <div class="stat"><small>Combo</small><b id="st-combo">0</b></div>
         <div class="stat hype"><small>Hype</small><div class="hype-bar"><i id="st-hype"></i></div></div>
       </div>
+      <div class="party-board" aria-live="off">
+        <span class="p0"><small id="pb-n0">Wolf 1</small><b id="pb-s0">0</b></span>
+        <span class="vs">vs</span>
+        <span class="p1"><small id="pb-n1">Wolf 2</small><b id="pb-s1">0</b></span>
+      </div>
     </div>
 
     <div class="stage">
@@ -97,9 +111,16 @@
 
       <div class="lyrics" id="lyrics">
         <div class="ball" id="ball">🐺</div>
+        <div class="lyric-who" id="lyric-who" hidden></div>
         <div class="countdown" id="countdown"><i></i><i></i><i></i></div>
         <div class="lyric-line cur" id="lyric-cur"></div>
         <div class="lyric-line next" id="lyric-next"></div>
+      </div>
+
+      <div class="tv-bar">
+        <button class="btn round primary" id="tv-play" aria-label="Play">▶</button>
+        <span class="tv-score" id="tv-score">0 pts</span>
+        <button class="btn" id="tv-exit">✕ Exit TV view</button>
       </div>
 
       <div class="mc" id="mc">
@@ -117,6 +138,7 @@
         <button class="btn" id="btn-loop" aria-pressed="false">🔁 Loop line</button>
         <button class="btn" id="btn-rec" aria-pressed="false">⏺ Record</button>
         <button class="btn" id="btn-sheet" aria-expanded="false" aria-controls="sheet">📜 Lyrics</button>
+        <button class="btn" id="btn-tv" aria-pressed="false" title="Giant lyrics only, for singing to a room (T)">📺 TV view</button>
       </div>
       <div class="knobs">
         <label>Tempo <output id="out-tempo">100%</output>
@@ -235,6 +257,83 @@
     <div class="takes-list" id="takes-list"></div>
   </main>
 
+  <!-- PROGRESS -->
+  <main id="screen-progress" class="screen">
+    <h2 class="page-title">📈 Progress</h2>
+    <p class="page-sub">Every scored song is saved here on this device. Sing a little every day to grow your streak and watch your accuracy climb.</p>
+    <div class="pg-stats">
+      <div class="card pg-tile"><small>Current streak</small><b id="pg-streak">0</b><span>days 🔥</span></div>
+      <div class="card pg-tile"><small>Best streak</small><b id="pg-best">0</b><span>days 🏆</span></div>
+      <div class="card pg-tile"><small>Songs sung</small><b id="pg-runs-n">0</b><span>scored runs 🎤</span></div>
+      <div class="card pg-tile"><small>Time singing</small><b id="pg-mins">0</b><span>minutes ⏱</span></div>
+    </div>
+    <section class="card">
+      <h3>Last 5 weeks</h3>
+      <div class="pg-cal" id="pg-cal"></div>
+      <p class="note">A glowing day means you practised: a scored song, a locked note in Tune Mode, or a matched note.</p>
+    </section>
+    <section class="card">
+      <div class="pg-head"><h3>Accuracy over time</h3><select id="pg-song" aria-label="Pick a song"></select></div>
+      <div class="pg-chart" id="pg-chart"></div>
+      <p class="hint" id="pg-trend"></p>
+    </section>
+    <section class="card">
+      <h3>Recent runs</h3>
+      <p class="note" id="pg-empty">No scored runs yet. Turn on the mic and sing a song from start to finish!</p>
+      <div class="pg-scroll"><table class="pg-table" id="pg-runs"></table></div>
+    </section>
+  </main>
+
+  <!-- SONG MAKER -->
+  <main id="screen-maker" class="screen">
+    <h2 class="page-title">✏️ Song Maker</h2>
+    <p class="page-sub">Write your own song. Type the words, tap a note for each syllable, and the band plays along automatically. Your songs are saved on this device.</p>
+    <section class="card maker">
+      <div class="mk-row">
+        <label class="mk-title">Title <input id="mk-title" maxlength="40" placeholder="My Awesome Howl"></label>
+        <label class="mk-emoji">Emoji <input id="mk-emoji" maxlength="8"></label>
+      </div>
+      <div class="mk-row">
+        <label>Speed (BPM) <input type="number" id="mk-bpm" min="50" max="200" value="100"></label>
+        <label>Beats per bar <select id="mk-bpb"><option value="4">4</option><option value="3">3 (waltz)</option></select></label>
+        <label>Band <select id="mk-style"><option value="pop">Pop</option><option value="rock">Rock</option><option value="gentle">Gentle</option><option value="waltz">Waltz</option></select></label>
+      </div>
+      <h4>1. Type the words for a line</h4>
+      <input id="mk-words" class="mk-words" placeholder="twin-kle twin-kle lit-tle star" autocomplete="off">
+      <p class="note">Split long words with a dash (twin-kle) so each piece gets its own note.</p>
+      <h4>2. Pick a length, then tap a key for each syllable</h4>
+      <div class="mk-lens" id="mk-lens" role="group" aria-label="Note length">
+        <button class="btn mini" data-beats="0.5" aria-pressed="false">½ beat</button>
+        <button class="btn mini" data-beats="1" aria-pressed="true">1 beat</button>
+        <button class="btn mini" data-beats="2" aria-pressed="false">2 beats</button>
+        <button class="btn mini" data-beats="3" aria-pressed="false">3 beats</button>
+        <button class="btn mini" data-beats="4" aria-pressed="false">4 beats</button>
+      </div>
+      <div class="mk-next">Next syllable: <b id="mk-next">la</b></div>
+      <div class="tune-keys mk-keys" id="mk-keys"></div>
+      <div class="row wrap">
+        <button class="btn" id="mk-rest">⏸ Rest</button>
+        <button class="btn" id="mk-undo">↩ Undo</button>
+        <button class="btn" id="mk-newline">↵ New line</button>
+        <button class="btn" id="mk-hear">🔊 Hear last line</button>
+      </div>
+      <h4>3. Your song</h4>
+      <textarea id="mk-lines" class="mk-lines" rows="7" spellcheck="false" aria-label="Song lines"></textarea>
+      <p class="note">One line per lyric line, written as syllable:Note/beats (for example star:G4/2, or _/2 for a rest). You can edit it here too.</p>
+      <p class="hint" id="mk-error" aria-live="polite"></p>
+      <div class="row wrap">
+        <button class="btn primary" id="mk-try">▶ Try it</button>
+        <button class="btn" id="mk-save">💾 Save song</button>
+        <button class="btn ghost" id="mk-new">New song</button>
+      </div>
+    </section>
+    <section class="card">
+      <h3>Your songs</h3>
+      <p class="note" id="mk-none">No songs yet. Make one above and press Save!</p>
+      <div class="mk-list" id="mk-list"></div>
+    </section>
+  </main>
+
   <!-- BADGES -->
   <main id="screen-badges" class="screen">
     <h2 class="page-title">🏅 Badges</h2>
@@ -254,7 +353,9 @@
         <div><small>Accuracy</small><b id="rs-acc">0%</b></div>
         <div><small>Best combo</small><b id="rs-combo">0</b></div>
       </div>
+      <div class="rs-party" id="rs-party" hidden></div>
       <div class="rs-notes" id="rs-notes"></div>
+      <div class="rs-holds" id="rs-holds" hidden></div>
       <h4>How each line went</h4>
       <div class="rs-lines" id="rs-lines"></div>
       <h4>Coach Wolf's tips</h4>
@@ -267,6 +368,7 @@
       <div class="row wrap">
         <button class="btn primary" id="rs-again">🔁 Sing again</button>
         <button class="btn" id="rs-practice">🎯 Practise weakest line</button>
+        <button class="btn" id="rs-card">🖼 Share card</button>
         <button class="btn" id="rs-share">📋 Copy brag</button>
         <button class="btn" id="rs-takes">🎧 All takes</button>
         <button class="btn ghost" id="rs-home">Songs</button>
@@ -290,9 +392,28 @@
       <label class="set-row"><span>Echo Wolf<small>Hear your own voice with echo. Headphones only, or it will squeal!</small></span><input type="checkbox" id="set-echo"></label>
       <label class="set-row"><span>Hit sounds<small>A little ding on perfect notes.</small></span><input type="checkbox" id="set-ding"></label>
       <label class="set-row"><span>Disco lights</span><input type="checkbox" id="set-disco"></label>
+      <div class="set-row lat-row">
+        <label for="set-latency"><span>Mic delay<small>How late your voice reaches the mic. Bluetooth headphones can add a lot. Run the test, or slide it by hand.</small></span></label>
+        <span class="lat"><input type="range" id="set-latency" min="0" max="400" step="10" value="0"><output id="out-latency" for="set-latency">0 ms</output></span>
+      </div>
+      <div class="row wrap lat-test"><button class="btn mini" id="set-lattest">🥁 Run mic delay test</button><span class="hint" id="lat-status" aria-live="polite"></span></div>
       <div class="row wrap">
         <button class="btn ghost danger" id="set-reset">Reset scores &amp; badges</button>
         <button class="btn primary" id="set-close">Done</button>
+      </div>
+    </div>
+  </div>
+
+ <!-- PARTY -->
+  <div class="modal" id="party" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="party-title" tabindex="-1">
+      <h3 id="party-title">👥 Party mode</h3>
+      <p>Two singers share one mic and take turns, line by line. In duets, each singer gets their own part. Highest score wins!</p>
+      <label class="set-row">Singer 1 <input id="pt-name1" maxlength="16" autocomplete="off"></label>
+      <label class="set-row">Singer 2 <input id="pt-name2" maxlength="16" autocomplete="off"></label>
+      <div class="row wrap">
+        <button class="btn ghost" id="pt-off">Party off</button>
+        <button class="btn primary" id="pt-on">🎉 Start the party</button>
       </div>
     </div>
   </div>

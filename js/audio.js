@@ -449,12 +449,12 @@
     hat(t, vel = 1) { this._noise(t, 0.05, 'highpass', 7000, 0.18 * vel); }
     crash(t) { this._noise(t, 1.8, 'highpass', 4000, 0.35); }
 
-    click(t, accent) {
+    click(t, accent, out = this.backingGain) {
       const o = this._osc('square', accent ? 1760 : 1320, t);
       const g = this.ctx.createGain();
       g.gain.setValueAtTime(0.18, t);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
-      o.connect(g).connect(this.backingGain);
+      o.connect(g).connect(out);
       this._track(o, t + 0.06);
     }
 

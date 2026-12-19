@@ -134,6 +134,16 @@
       }
     }
 
+    // Loudness of just the newest few milliseconds (for spotting claps and clicks).
+    rms(samples = 256) {
+      if (!this.on) return 0;
+      this.analyser.getFloatTimeDomainData(this.buf);
+      let s = 0;
+      const from = this.buf.length - samples;
+      for (let i = from; i < this.buf.length; i++) s += this.buf[i] * this.buf[i];
+      return Math.sqrt(s / samples);
+    }
+
     // Reads the current pitch. Returns { midi, freq, clarity } or null.
     read() {
       if (!this.on) return null;
