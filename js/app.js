@@ -3065,15 +3065,29 @@
     play(beatNow());
     toast(`🎯 Looping line ${worst + 1} at ${Math.round(settings.tempo * 100)}% speed`, true);
   });
-  $('#rs-share').addEventListener('click', async () => {
-    const r = cur.result;
-    const txt = `🐺 I scored ${cur.score.toLocaleString()} (${r.grade}, ${r.acc}% accuracy) on "${cur.song.title}" in Karaoke Wolf! AWOOO!`;
-    try {
-      await navigator.clipboard.writeText(txt);
-      toast('📋 Copied! Go brag.', true);
-    } catch (e) {
-      toast(txt, true);
+  // Share through the phone's share sheet when there is one, else copy to the clipboard.
+  const appUrl = () => location.origin + location.pathname.replace(/index\.html$/, '');
+  async function shareText(text, url, copiedMsg) {
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'Karaoke Wolf', text, url });
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return; // you closed the share sheet
+      }
     }
+    const all = url ? `${text} ${url}` : text;
+    try {
+      await navigator.clipboard.writeText(all);
+      toast(copiedMsg, true);
+    } catch (e) {
+      toast(all, true);
+    }
+  }
+  $('#btn-share').addEventListener('click', () => shareText('🐺 Sing with me on Karaoke Wolf! It shows your pitch live and helps you learn to sing.', appUrl(), '🔗 Link copied! Paste it anywhere to share.'));
+  $('#rs-share').addEventListener('click', () => {
+    const r = cur.result;
+    shareText(`🐺 I scored ${cur.score.toLocaleString()} (${r.grade}, ${r.acc}% accuracy) on "${cur.song.title}" in Karaoke Wolf! AWOOO!`, appUrl(), '📋 Copied! Go brag.');
   });
 
   // Settings

@@ -73,6 +73,12 @@ try {
   });
   check(!bad.length, 'every song opens with lyrics' + (bad.length ? ': ' + bad.join(', ') : ''));
 
+  // the header Share button opens the share sheet with the app link
+  await page.evaluate(() => { navigator.share = async (d) => { window.__shared = d; }; });
+  await page.click('#btn-share');
+  const shared = await page.evaluate(() => window.__shared);
+  check(!!shared && shared.url === new globalThis.URL(URL).origin + '/' && /Karaoke Wolf/.test(shared.text), 'Share button shares the app link');
+
   // song data: duet parts, minor key, warm-up of the day, long-note analysis
   const data = await page.evaluate(() => {
     const KW = window.KaraokeWolf;
