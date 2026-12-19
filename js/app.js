@@ -43,6 +43,7 @@
     record: false,
     rangeLow: null,
     rangeHigh: null,
+    latency: 0, // ms between the music and your voice reaching the mic (Mic delay test)
   }, store.get('settings', {}));
   if (!settings.singer) settings.singer = settings.voiceGuide === false ? 'synth' : 'wolfie';
   const saveSettings = () => store.set('settings', settings);
@@ -82,7 +83,10 @@
     const lines = [];
     const syls = [];
     def.lines.forEach((str, li) => {
-      const line = { i: li, syls: [], notes: [] };
+      // duet parts: "[A] ...", "[B] ..." or "[AB] ..." (both sing)
+      const pm = /^\[(A|B|AB)\]\s*/.exec(str);
+      if (pm) str = str.slice(pm[0].length);
+      const line = { i: li, syls: [], notes: [], part: pm ? pm[1] : null };
       let prev = null;
       for (const tok of parseTokens(str)) {
         if (tok.rest) {
@@ -129,8 +133,10 @@
     const lastEnd = lines[lines.length - 1].end;
     const endBar = Math.ceil((lastEnd + 0.01) / bpb) * bpb;
     const midis = notes.map((n) => n.midi);
+    if (!notes.length) throw new Error('The song needs at least one note');
     const song = Object.assign({}, def, {
       bpb, countIn, notes, lines, syls, endBar,
+      duet: lines.some((l) => l.part),
       totalBeats: endBar + bpb,
       lo: Math.min(...midis),
       hi: Math.max(...midis),
@@ -150,13 +156,23 @@
     { root: 2, q: [0, 4, 7], bias: -0.35 },
     { root: 4, q: [0, 4, 7], bias: -0.35 },
   ];
+  // Minor songs (A minor): A minor is home, E major is the strong "pull back home" chord.
+  const MINOR_CHORDS = [
+    { root: 9, q: [0, 3, 7], bias: 0.15 },
+    { root: 2, q: [0, 3, 7], bias: 0.05 },
+    { root: 4, q: [0, 4, 7], bias: 0.05 },
+    { root: 5, q: [0, 4, 7], bias: 0 },
+    { root: 7, q: [0, 4, 7], bias: -0.05 },
+    { root: 0, q: [0, 4, 7], bias: -0.05 },
+    { root: 4, q: [0, 3, 7], bias: -0.25 },
+  ];
 
-  function chooseChord(w, prev) {
+  function chooseChord(w, prev, list = CHORDS) {
     const total = w.reduce((a, b) => a + b, 0);
     if (!total) return prev;
     let best = prev;
     let bestScore = -Infinity;
-    for (const c of CHORDS) {
+    for (const c of list) {
       const pcs = c.q.map((iv) => (c.root + iv) % 12);
       let s = 0;
       for (let pc = 0; pc < 12; pc++) s += pcs.includes(pc) ? w[pc] : -0.6 * w[pc];
@@ -182,14 +198,16 @@
     for (const n of song.notes) ev.push({ b: n.t, k: 'guide', m: n.midi, d: n.d, v: vowelOf(n.syl.text), on: n.syl.notes[0] === n });
 
     const unit = bpb === 4 ? 2 : bpb === 6 ? 3 : bpb;
-    let prev = CHORDS[0];
+    const CH = song.mode === 'minor' ? MINOR_CHORDS : CHORDS;
+    const home = CH[0];
+    let prev = home;
     for (let u = countIn; u < endBar; u += unit) {
       const w = new Array(12).fill(0);
       for (const n of song.notes) {
         const ov = Math.min(n.t + n.d, u + unit) - Math.max(n.t, u);
         if (ov > 0) w[n.midi % 12] += ov * (Math.abs(n.t - u) < 0.01 ? 1.6 : 1);
       }
-      const c = u + unit >= endBar ? CHORDS[0] : chooseChord(w, prev);
+      const c = u + unit >= endBar ? home : chooseChord(w, prev, CH);
       prev = c;
       const root = 36 + c.root;
       const fifth = root + 7 > 47 ? root - 5 : root + 7;
@@ -240,14 +258,23 @@
         }
       }
     }
-    ev.push({ b: endBar, k: 'pad', ms: voice(CHORDS[0]), d: bpb }, { b: endBar, k: 'bass', m: 36, d: bpb },
+    ev.push({ b: endBar, k: 'pad', ms: voice(home), d: bpb }, { b: endBar, k: 'bass', m: 36 + home.root, d: bpb },
       { b: endBar, k: 'kick' }, { b: endBar, k: 'crash' });
     ev.sort((a, b) => a.b - b.b);
     return ev;
   }
 
   const LIB = window.SONGS.map(buildSong);
-  const byId = (id) => LIB.find((s) => s.id === id);
+  // Songs you made in the Song Maker live on this device only.
+  let MINE = [];
+  function loadMine() {
+    MINE = [];
+    for (const def of store.get('mySongs', [])) {
+      try { MINE.push(buildSong(Object.assign({}, def, { category: 'mine', mine: true }))); } catch (e) { /* skip a broken one */ }
+    }
+  }
+  loadMine();
+  const byId = (id) => LIB.find((s) => s.id === id) || MINE.find((s) => s.id === id);
 
   // ------------------------------------------------------------------
   // Audio, mic, recording
@@ -576,6 +603,10 @@
     silent: ['Hello? Is this thing on? 🎤 Sing out!', 'I can’t hear you! Get closer to the mic or sing louder.', 'Don’t be shy, the neighbors are already listening. 👀'],
     miss: ['Every legend starts by missing notes. Keep going!', 'Wobbly? That’s called artistic interpretation. 🎨', 'Try turning on the guide melody, or slow the tempo down.', 'Struggling? Try the Key buttons to move the song into your range.'],
     hype: ['HYPE MODE! Double points! 🔥🔥', 'THE CROWD GOES WILD! 🙌'],
+    steady: ['Rock steady! That long note didn’t wobble one bit. 🪨', 'Smooth as butter on a long note. 🧈', 'Steady paws, steady voice. Nice hold!'],
+    vibrato: ['Ooh, vibrato! Fancy wolf! 🌊', 'Was that vibrato? Somebody’s been practising. 🎭', 'Lovely wavy hold. Very opera. 🎶'],
+    wobbly: ['That hold wobbled a bit. Keep the air slow and even. 🌬️', 'Long notes love a steady belly breath. Try again!'],
+    ranOut: ['Ran out of air at the end? Take a bigger breath at the 🌬️ marks.', 'Keep a little air in the tank for the end of long notes. 🫁'],
   };
   let mcTimer = 0;
   const mcLast = {};
@@ -611,6 +642,14 @@
     { id: 'record', ic: '📼', name: 'Studio Wolf', desc: 'Record a performance' },
     { id: 'slow', ic: '🐢', name: 'Slow and Steady', desc: 'Finish a song at 70% tempo or slower' },
     { id: 'key', ic: '🔑', name: 'Key Master', desc: 'Change the key to fit your voice' },
+    { id: 'streak3', ic: '🔥', name: 'Three Nights Howling', desc: 'Practise 3 days in a row' },
+    { id: 'streak7', ic: '📅', name: 'Week of Howls', desc: 'Practise 7 days in a row' },
+    { id: 'daily', ic: '☀️', name: 'Early Bird', desc: 'Finish a Warm-up of the Day' },
+    { id: 'party', ic: '👥', name: 'Party Animal', desc: 'Finish a song in Party mode' },
+    { id: 'maker', ic: '✏️', name: 'Songwriter', desc: 'Save a song you made yourself' },
+    { id: 'steady', ic: '🪨', name: 'Steady Paws', desc: 'Hold 5 long notes rock steady in one song' },
+    { id: 'vibrato', ic: '🌊', name: 'Wobble With Style', desc: 'Sing a long note with vibrato' },
+    { id: 'tv', ic: '📺', name: 'Big Screen Wolf', desc: 'Sing in TV view' },
   ];
   const earned = new Set(store.get('badges', []));
   function award(id) {
@@ -654,7 +693,7 @@
   // Tab cycles inside an open dialog instead of wandering behind it.
   addEventListener('keydown', (e) => {
     if (e.key !== 'Tab') return;
-    const open = ['settings', 'results'].find(isOpen);
+    const open = ['settings', 'party', 'results'].find(isOpen);
     if (!open) return;
     const items = $$(FOCUSABLE, $('#' + open)).filter((x) => x.offsetParent !== null);
     if (!items.length) return;
@@ -666,6 +705,7 @@
   });
   // Clicking the dimmed backdrop closes Settings (Results stay until you pick).
   $('#settings').addEventListener('click', (e) => { if (e.target.id === 'settings') closePanel('settings'); });
+  $('#party').addEventListener('click', (e) => { if (e.target.id === 'party') closePanel('party'); });
 
   // ------------------------------------------------------------------
   // Screens + home
@@ -675,7 +715,7 @@
   function show(name) {
     if (screen === 'stage' && name !== 'stage') stopPlayback();
     if (screen === 'lab' && name !== 'lab') { matchStop(); toggleDrone(false); }
-    if (name !== 'stage') closePanel('sheet');
+    if (name !== 'stage') { closePanel('sheet'); setTV(false); }
     screen = name;
     $$('.screen').forEach((s) => s.classList.toggle('active', s.id === 'screen-' + name));
     $$('.nav-btn[data-go]').forEach((b) => {
@@ -685,6 +725,8 @@
     if (name === 'home') renderHome();
     if (name === 'badges') renderBadges();
     if (name === 'takes') renderTakes();
+    if (name === 'progress') renderProgress();
+    if (name === 'maker') { renderMine(); makerCheck(); }
     window.scrollTo({ top: 0 });
   }
 
@@ -694,7 +736,8 @@
     const best = store.get('best', {});
     const grid = $('#song-grid');
     grid.innerHTML = '';
-    for (const s of LIB) {
+    renderDaily();
+    for (const s of LIB.concat(MINE)) {
       if (homeCat !== 'all' && s.category !== homeCat) continue;
       const b = best[s.id];
       const card = document.createElement('button');
@@ -714,6 +757,13 @@
       $('.blurb', card).textContent = s.blurb;
       card.addEventListener('click', () => openStage(s));
       grid.appendChild(card);
+    }
+    if (homeCat === 'all' || homeCat === 'mine') {
+      const mk = document.createElement('button');
+      mk.className = 'song-card make-card';
+      mk.innerHTML = '<div class="emoji">✏️</div><h3>Make a song</h3><div class="blurb">Type your own words, tap notes on a keyboard, and sing it with the band.</div>';
+      mk.addEventListener('click', () => show('maker'));
+      grid.appendChild(mk);
     }
   }
 
@@ -778,7 +828,10 @@
       lastDing: 0,
       listen: false,
       preview: null,
+      holds: { total: 0, steady: 0, vibrato: 0, wobbly: 0, ranOut: 0 },
+      party: party.on ? { names: party.names.slice(), score: [0, 0], s: [0, 0], d: [0, 0] } : null,
     };
+    document.body.classList.toggle('party-on', !!cur.party);
     document.body.classList.remove('listening');
     $('#btn-listen').setAttribute('aria-pressed', 'false');
     P.pausedBeat = 0;
@@ -811,6 +864,22 @@
     P.timer = setInterval(pump, 25);
     pump();
     setPlayButton();
+    keepAwake(true);
+  }
+
+  // Keep the phone screen on while a song plays (where the browser allows it).
+  let wakeLock = null;
+  async function keepAwake(on) {
+    try {
+      if (on && !wakeLock && navigator.wakeLock && !document.hidden) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      } else if (!on && wakeLock) {
+        const w = wakeLock;
+        wakeLock = null;
+        await w.release();
+      }
+    } catch (e) { wakeLock = null; /* not allowed right now: fine */ }
   }
 
   function pump() {
@@ -898,6 +967,7 @@
     eng.stopAll();
     recPause();
     setPlayButton();
+    keepAwake(false);
   }
 
   function stopPlayback() {
@@ -952,6 +1022,9 @@
     const b = $('#btn-play');
     b.textContent = P.playing ? '❚❚' : '▶';
     b.setAttribute('aria-label', P.playing ? 'Pause' : 'Play');
+    const tv = $('#tv-play');
+    tv.textContent = b.textContent;
+    tv.setAttribute('aria-label', b.getAttribute('aria-label'));
   }
 
   // ------------------------------------------------------------------
@@ -994,6 +1067,11 @@
     const grace = into < Math.min(0.12, 0.3 * n.d * P.spb);
     if (!grace || hit) st.f += dt;
     if (hit) st.h += dt;
+    // long notes: keep the pitch wiggle so we can tell steady from vibrato or wobbly
+    if (n.d * P.spb >= 0.9 && reading) {
+      st.lastV = into;
+      if (into > 0.2) (st.smp || (st.smp = [])).push(into, cur.liveDiff);
+    }
 
     // Live coaching on drift.
     const now = performance.now();
@@ -1012,12 +1090,67 @@
     { r: 'miss', min: -1, mult: 0, label: 'MISS', hype: -4 },
   ];
 
+  // How a long note was held: 'steady', 'vibrato' or 'wobbly', and whether
+  // the voice ran out before the end. Pitch is in semitones from the target.
+  function analyzeHold(st, n) {
+    const smp = st.smp;
+    const dur = n.d * P.spb;
+    const out = { kind: null, ranOut: st.v > dur * 0.25 && st.lastV != null && st.lastV < dur * 0.78 };
+    if (!smp || smp.length < 24) return out;
+    const N = smp.length / 2;
+    let st_ = 0, sd = 0, stt = 0, std = 0;
+    for (let i = 0; i < N; i++) { const t = smp[2 * i]; const d = smp[2 * i + 1]; st_ += t; sd += d; stt += t * t; std += t * d; }
+    const den = N * stt - st_ * st_;
+    const slope = den ? (N * std - st_ * sd) / den : 0;
+    const icpt = (sd - slope * st_) / N;
+    if (Math.abs(sd / N) > 1) return out; // not really on this note
+    let ss = 0;
+    const res = [];
+    for (let i = 0; i < N; i++) { const r = smp[2 * i + 1] - (icpt + slope * smp[2 * i]); res.push(r); ss += r * r; }
+    const rms = Math.sqrt(ss / N);
+    // count wiggles with a little hysteresis so noise doesn't count
+    const h = Math.max(0.03, rms * 0.3);
+    let sign = 0;
+    let flips = 0;
+    for (const r of res) {
+      if (r > h && sign <= 0) { if (sign) flips++; sign = 1; }
+      else if (r < -h && sign >= 0) { if (sign) flips++; sign = -1; }
+    }
+    const span = smp[smp.length - 2] - smp[0] || 1;
+    const rate = flips / 2 / span; // wiggles per second
+    const extent = rms * 2.8 * 100; // rough peak-to-peak, in cents
+    if (rate >= 4 && rate <= 8.5 && extent >= 30 && extent <= 220) out.kind = 'vibrato';
+    else if (rms * 100 <= 15) out.kind = 'steady';
+    else out.kind = 'wobbly';
+    out.rate = rate;
+    out.cents = Math.round(rms * 100);
+    return out;
+  }
+
+  // Who sings a line in Party mode: duet parts decide, otherwise singers take turns.
+  function partyPlayers(line) {
+    if (line.part === 'A') return [0];
+    if (line.part === 'B') return [1];
+    if (line.part === 'AB') return [0, 1];
+    return [line.i % 2];
+  }
+
   function finalizeNote(n) {
     const st = cur.stats[n.i];
     if (st.r || !mic.on) return;
     st.ratio = st.f > 0 ? st.h / st.f : 0;
     const R = RATING.find((x) => st.ratio >= x.min);
     st.r = R.r;
+    if (n.d * P.spb >= 0.9 && st.v > 0) {
+      st.hold = analyzeHold(st, n);
+      st.smp = null;
+      const hk = st.hold;
+      if (hk.kind === 'vibrato') { cur.holds.vibrato++; award('vibrato'); mc('vibrato'); }
+      else if (hk.kind === 'steady' && R.mult > 0.5) { cur.holds.steady++; if (cur.holds.steady >= 5) award('steady'); mc('steady'); }
+      else if (hk.kind === 'wobbly') { cur.holds.wobbly++; mc('wobbly'); }
+      if (hk.ranOut) { cur.holds.ranOut++; mc('ranOut'); }
+      cur.holds.total++;
+    }
     const hyped = performance.now() < cur.hypeUntil;
     if (R.mult > 0.5) {
       cur.combo++;
@@ -1027,7 +1160,15 @@
       if (R.r === 'miss') cur.misses++;
     }
     cur.maxCombo = Math.max(cur.maxCombo, cur.combo);
-    cur.score += Math.round(100 * n.d * R.mult * (1 + Math.min(cur.combo, 20) * 0.05) * (hyped ? 2 : 1));
+    const pts = Math.round(100 * n.d * R.mult * (1 + Math.min(cur.combo, 20) * 0.05) * (hyped ? 2 : 1));
+    cur.score += pts;
+    if (cur.party) {
+      for (const p of partyPlayers(cur.song.lines[n.line])) {
+        cur.party.score[p] += pts;
+        cur.party.s[p] += Math.min(1, st.ratio / 0.75) * n.d;
+        cur.party.d[p] += n.d;
+      }
+    }
     if (!hyped) cur.hype = clamp(cur.hype + R.hype, 0, 100);
     if (cur.hype >= 100 && !hyped) startHype();
     judge(R);
@@ -1101,6 +1242,13 @@
       cur.hype = 0;
     }
     $('#st-hype').style.width = pct + '%';
+    if (cur.party) {
+      $('#pb-n0').textContent = cur.party.names[0];
+      $('#pb-n1').textContent = cur.party.names[1];
+      $('#pb-s0').textContent = cur.party.score[0].toLocaleString();
+      $('#pb-s1').textContent = cur.party.score[1].toLocaleString();
+    }
+    $('#tv-score').textContent = Math.round(cur.shownScore).toLocaleString() + ' pts';
   }
 
   // ------------------------------------------------------------------
@@ -1230,8 +1378,9 @@
       dm = settings.octaveFree ? target + foldDiff(reading.midi, target) : reading.midi;
       dm = clamp(dm, lo + 0.3, hi - 0.3);
     }
+    const vb = beat - lagBeats(); // where your voice lines up with the notes
     if (P.playing) {
-      cur.trail.push({ b: beat, m: dm });
+      cur.trail.push({ b: vb, m: dm });
       while (cur.trail.length && cur.trail[0].b < beat - px / pxPerBeat) cur.trail.shift();
     }
     g.save();
@@ -1260,7 +1409,7 @@
       g.shadowColor = g.fillStyle;
       g.shadowBlur = 20;
       g.beginPath();
-      g.arc(px, yy, 8, 0, Math.PI * 2);
+      g.arc(X(vb), yy, 8, 0, Math.PI * 2);
       g.fill();
       g.restore();
       // the big "go higher / go lower" coach arrow
@@ -1269,7 +1418,7 @@
         g.save();
         g.fillStyle = up ? '#4dff91' : '#ff9f43';
         g.font = '900 15px Nunito, sans-serif';
-        const ax = px + 18;
+        const ax = X(vb) + 18;
         const ay = yy + (up ? -10 : 10);
         g.beginPath();
         g.moveTo(ax, ay + (up ? -12 : 12));
@@ -1338,6 +1487,21 @@
     const L = cur.song.lines;
     renderLine($('#lyric-cur'), L[li], true);
     renderLine($('#lyric-next'), L[li + 1], false);
+    const who = $('#lyric-who');
+    const line = L[li];
+    let txt = '';
+    let cls = '';
+    if (cur.party && line) {
+      const ps = partyPlayers(line);
+      txt = '🎤 ' + ps.map((p) => cur.party.names[p]).join(' + ');
+      cls = ps.length > 1 ? 'both' : 'p' + ps[0];
+    } else if (line && line.part) {
+      txt = line.part === 'AB' ? '🎤 Both parts' : '🎤 Part ' + line.part;
+      cls = line.part === 'AB' ? 'both' : line.part === 'A' ? 'p0' : 'p1';
+    }
+    who.hidden = !txt;
+    who.textContent = txt;
+    who.className = 'lyric-who ' + cls;
     $$('#sheet-lines li').forEach((el) => el.classList.toggle('cur', +el.dataset.i === li));
   }
 
@@ -1461,6 +1625,9 @@
   // Stage: frame + finish
   // ------------------------------------------------------------------
 
+  // Your voice reaches the mic a little after the music plays: score it that much later.
+  const lagBeats = () => (settings.latency || 0) / 1000 / (P.spb || 0.5);
+
   function stageFrame(reading, dt) {
     const beat = beatNow();
     const song = cur.song;
@@ -1473,7 +1640,7 @@
       } else P.pausedBeat = pb;
     }
     if (P.playing) {
-      if (!cur.listen) scoreFrame(beat, reading, dt);
+      if (!cur.listen) scoreFrame(beat - lagBeats(), reading, dt);
       if (cur.loopLine != null) {
         const L = song.lines[cur.loopLine];
         if (beat > L.end + 0.75) {
@@ -1562,7 +1729,11 @@
     const longAcc = group((n) => n.d * P.spb >= 1);
     const highAcc = group((n) => n.midi >= song.hi - 2);
     const lowAcc = group((n) => n.midi <= song.lo + 2);
-    if (longAcc != null && longAcc < res.acc - 10) tips.push('🌬️ Long notes wobble a bit. Practise the "Hmmm" and "Ahhh" holds in the Wolf Warm-Up and keep the airflow slow and steady.');
+    const H = cur.holds;
+    if (H.ranOut >= 2) tips.push(`🫁 You ran out of air on ${H.ranOut} long notes. Take a deep belly breath at each 🌬️ mark and let the air out slowly.`);
+    if (H.total >= 3 && H.wobbly > H.steady + H.vibrato) tips.push('〰️ Your long notes wobble. Try the "Long hums" in the Warm-up of the Day: one slow, even stream of air.');
+    else if (H.vibrato) tips.push(`🌊 I heard vibrato on ${H.vibrato} long note${H.vibrato > 1 ? 's' : ''}. That’s an advanced skill, nice!`);
+    if (!H.total && longAcc != null && longAcc < res.acc - 10) tips.push('🌬️ Long notes wobble a bit. Practise the "Hmmm" and "Ahhh" holds in the Wolf Warm-Up and keep the airflow slow and steady.');
     if (highAcc != null && highAcc < res.acc - 15) tips.push(`🏔️ The high notes were the hardest. Try Key ${fmtKey(T - 2)} to bring the song down, or find your range in the Voice Lab.`);
     if (lowAcc != null && lowAcc < res.acc - 15) tips.push(`🕳️ The low notes were tricky. Try Key ${fmtKey(T + 2)} to lift the song a little.`);
     const worst = res.lineAcc.indexOf(Math.min(...res.lineAcc));
@@ -1598,6 +1769,11 @@
       else if (!noMic && a === minA) b.classList.add('worst');
       bars.appendChild(b);
     });
+    const H = cur.holds;
+    const hb = $('#rs-holds');
+    hb.hidden = noMic || !H.total;
+    hb.textContent = `Long notes: 🪨 ${H.steady} steady · 🌊 ${H.vibrato} vibrato · 〰️ ${H.wobbly} wobbly` + (H.ranOut ? ` · 🫁 ${H.ranOut} ran out of air` : '');
+    renderPartyResults();
     const tips = $('#rs-tips');
     tips.innerHTML = '';
     (noMic ? ['🎤 Tap the Mic button at the top so Coach Wolf can hear you and give you real tips.'] : coachTips(res)).forEach((t) => {
@@ -1611,11 +1787,12 @@
       $('#rs-download').href = url;
       $('#rs-download').download = `karaoke-wolf-${song.id}.${rec.ext || 'webm'}`;
     }
-    cur.result = { acc: res.acc, grade: G.g, lineAcc: res.lineAcc };
+    cur.result = { acc: res.acc, grade: G.g, lineAcc: res.lineAcc, noMic };
 
     // bookkeeping: best scores + badges
     let isBest = false;
-    if (!noMic && !cur.practiced) {
+    const counts = !noMic && !cur.practiced && !cur.party && !song.draft;
+    if (counts && !song.daily) {
       const best = store.get('best', {});
       if (!best[song.id] || cur.score > best[song.id].score) {
         isBest = !!best[song.id];
@@ -1624,12 +1801,19 @@
       }
     }
     $('#rs-new').hidden = !isBest;
+    if (counts) {
+      addHistory({ id: song.daily ? 'daily' : song.id, title: song.title, emoji: song.emoji, date: Date.now(),
+        score: cur.score, acc: res.acc, grade: G.g, secs: Math.round(song.seconds / settings.tempo) });
+    }
+    if (!noMic) markPracticed();
+    if (song.daily) { store.set('dailyDone', song.daily); award('daily'); }
+    if (cur.party && !noMic) award('party');
     const done = new Set(store.get('done', []));
-    done.add(song.id);
+    if (byId(song.id) && !song.draft) done.add(song.id);
     store.set('done', [...done]);
     award('first');
     if (song.id === 'warmup') award('warmup');
-    if (done.size >= LIB.length) award('all');
+    if (LIB.every((x) => done.has(x.id))) award('all');
     if (LIB.filter((s) => s.category === 'originals').every((s) => done.has(s.id))) award('originals');
     if (!noMic && res.acc >= 75) award('gradeA');
     if (!noMic && res.acc >= 90) award('gradeS');
@@ -1785,6 +1969,7 @@
     if (p >= 1) {
       match.points++;
       match.streak++;
+      markPracticed();
       if (match.streak > match.best) {
         match.best = match.streak;
         store.set('matchBest', match.best);
@@ -1819,10 +2004,10 @@
   const TUNE_LOCK = 0.3; // semitones (30 cents)
   const TUNE_HOLD = 1.5; // seconds
 
-  (function buildTuneKeys() {
-    const box = $('#tu-keys');
+  // A little piano keyboard made of buttons, from lo to hi (both white keys).
+  function buildKeys(box, lo, hi) {
     const whites = [];
-    for (let m = 48; m <= 72; m++) if (![1, 3, 6, 8, 10].includes(m % 12)) whites.push(m);
+    for (let m = lo; m <= hi; m++) if (![1, 3, 6, 8, 10].includes(m % 12)) whites.push(m);
     const w = 100 / whites.length;
     whites.forEach((m, i) => {
       const k = document.createElement('button');
@@ -1833,7 +2018,7 @@
       k.innerHTML = `<b>${midiName(m)}</b>`;
       k.setAttribute('aria-label', midiName(m));
       box.appendChild(k);
-      if ([0, 2, 5, 7, 9].includes(m % 12) && m < 72) {
+      if ([0, 2, 5, 7, 9].includes(m % 12) && m < hi) {
         const b = document.createElement('button');
         b.className = 'bk';
         b.dataset.m = m + 1;
@@ -1843,6 +2028,11 @@
         box.appendChild(b);
       }
     });
+  }
+
+  (function buildTuneKeys() {
+    const box = $('#tu-keys');
+    buildKeys(box, 48, 72);
     box.addEventListener('click', (e) => {
       const k = e.target.closest('[data-m]');
       if (!k) return;
@@ -1970,6 +2160,7 @@
       tune.hold = 0;
       tune.locks++;
       $('#tu-locks').textContent = tune.locks;
+      markPracticed();
       if (tune.locks >= 10) award('tune');
       eng.sfx('ding');
       const r = cv.getBoundingClientRect();
@@ -2007,6 +2198,679 @@
   setTuneTarget(settings.rangeLow != null ? Math.round((settings.rangeLow + settings.rangeHigh) / 2) - 3 : 60, false);
 
   // ------------------------------------------------------------------
+  // Progress: run history, practice days, streaks
+  // ------------------------------------------------------------------
+
+  const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const dayBefore = (key) => { const [y, m, d] = key.split('-').map(Number); return dayKey(new Date(y, m - 1, d - 1)); };
+
+  function streakInfo() {
+    const days = new Set(store.get('days', []));
+    const today = dayKey();
+    let start = days.has(today) ? today : dayBefore(today);
+    let current = 0;
+    while (days.has(start)) { current++; start = dayBefore(start); }
+    let best = 0;
+    let run = 0;
+    let prev = null;
+    for (const d of [...days].sort()) {
+      run = prev && dayBefore(d) === prev ? run + 1 : 1;
+      best = Math.max(best, run);
+      prev = d;
+    }
+    return { current, best, today: days.has(today), days };
+  }
+
+  // Any real practice today (a scored song, a locked note, a matched note) keeps the streak going.
+  function markPracticed() {
+    const days = store.get('days', []);
+    const today = dayKey();
+    if (days.includes(today)) return;
+    days.push(today);
+    store.set('days', days.slice(-400));
+    const s = streakInfo();
+    if (s.current >= 2) toast(`🔥 ${s.current}-day streak! Keep howling every day.`, true);
+    if (s.current >= 3) award('streak3');
+    if (s.current >= 7) award('streak7');
+    if (screen === 'home') renderDaily();
+  }
+
+  function addHistory(entry) {
+    const h = store.get('history', []);
+    h.push(entry);
+    store.set('history', h.slice(-300));
+  }
+
+  function renderProgress() {
+    const h = store.get('history', []);
+    const s = streakInfo();
+    $('#pg-streak').textContent = s.current;
+    $('#pg-best').textContent = s.best;
+    $('#pg-runs-n').textContent = h.length;
+    $('#pg-mins').textContent = Math.round(h.reduce((a, r) => a + (r.secs || 0), 0) / 60);
+
+    // last five weeks, Monday first
+    const cal = $('#pg-cal');
+    cal.innerHTML = '';
+    const today = new Date();
+    for (const wd of ['M', 'T', 'W', 'T', 'F', 'S', 'S']) {
+      const h = document.createElement('b');
+      h.textContent = wd;
+      cal.appendChild(h);
+    }
+    const back = 28 + ((today.getDay() + 6) % 7);
+    for (let i = back; i >= 0; i--) {
+      const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
+      const k = dayKey(d);
+      const el = document.createElement('i');
+      el.className = (s.days.has(k) ? 'on' : '') + (i === 0 ? ' today' : '');
+      el.title = d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + (s.days.has(k) ? ': practised ✓' : '');
+      el.textContent = d.getDate();
+      cal.appendChild(el);
+    }
+
+    // song picker: only songs you have runs for
+    const sel = $('#pg-song');
+    const was = sel.value;
+    const ids = [...new Set(h.map((r) => r.id))];
+    sel.innerHTML = '<option value="">All songs</option>';
+    for (const id of ids) {
+      const r = h.filter((x) => x.id === id).pop();
+      const o = document.createElement('option');
+      o.value = id;
+      o.textContent = `${r.emoji || '🎵'} ${r.title}`;
+      sel.appendChild(o);
+    }
+    sel.value = ids.includes(was) ? was : '';
+    drawProgressChart(sel.value ? h.filter((r) => r.id === sel.value) : h);
+
+    const table = $('#pg-runs');
+    table.innerHTML = '';
+    $('#pg-empty').hidden = h.length > 0;
+    table.hidden = !h.length;
+    if (h.length) {
+      const head = table.createTHead().insertRow();
+      ['Song', 'When', 'Grade', 'Accuracy', 'Score'].forEach((t) => { const th = document.createElement('th'); th.textContent = t; head.appendChild(th); });
+      const body = table.createTBody();
+      for (const r of h.slice(-12).reverse()) {
+        const row = body.insertRow();
+        const cells = [`${r.emoji || '🎵'} ${r.title}`, new Date(r.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }), r.grade, r.acc + '%', r.score.toLocaleString()];
+        cells.forEach((c, i) => { const td = row.insertCell(); td.textContent = c; if (i === 2) td.className = 'g ' + r.grade; });
+      }
+    }
+  }
+
+  // A simple line chart of accuracy per run (newest 30), with grade bands.
+  function drawProgressChart(runs) {
+    const box = $('#pg-chart');
+    box.innerHTML = '';
+    const trend = $('#pg-trend');
+    runs = runs.slice(-30);
+    if (runs.length < 2) {
+      box.innerHTML = '<p class="note">Sing at least two scored songs (with the mic on) to see your progress line here.</p>';
+      trend.textContent = '';
+      return;
+    }
+    const NS = 'http://www.w3.org/2000/svg';
+    const W = Math.max(280, Math.round(box.clientWidth || 640));
+    const H = 220;
+    const L = 34;
+    const R = 12;
+    const T = 10;
+    const B = 22;
+    const el = (tag, attrs, parent) => {
+      const e = document.createElementNS(NS, tag);
+      for (const k in attrs) e.setAttribute(k, attrs[k]);
+      (parent || svg).appendChild(e);
+      return e;
+    };
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', `Accuracy over your last ${runs.length} runs, from ${runs[0].acc}% to ${runs[runs.length - 1].acc}%`);
+    const x = (i) => L + (i * (W - L - R)) / (runs.length - 1);
+    const y = (a) => T + ((100 - a) * (H - T - B)) / 100;
+    for (const [v, lab] of [[0, '0%'], [55, 'B'], [75, 'A'], [90, 'S'], [100, '100%']]) {
+      el('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' });
+      const t = el('text', { x: L - 6, y: y(v) + 4, class: 'axis', 'text-anchor': 'end' });
+      t.textContent = lab;
+    }
+    el('path', { d: runs.map((r, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(r.acc).toFixed(1)}`).join(''), class: 'line' });
+    runs.forEach((r, i) => {
+      const g = el('g', { class: 'pt', tabindex: '0' });
+      el('circle', { cx: x(i), cy: y(r.acc), r: 12, class: 'hit' }, g);
+      el('circle', { cx: x(i), cy: y(r.acc), r: 4.5, class: 'dot' }, g);
+      const tip = el('title', {}, g);
+      tip.textContent = `${r.title}: ${r.acc}% (${r.grade}), ${new Date(r.date).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+    });
+    const last = runs[runs.length - 1];
+    const lt = el('text', { x: x(runs.length - 1) - 6, y: y(last.acc) - 10, class: 'val', 'text-anchor': 'end' });
+    lt.textContent = last.acc + '%';
+    box.appendChild(svg);
+    const n = Math.min(3, Math.floor(runs.length / 2));
+    const avg = (a) => a.reduce((s, r) => s + r.acc, 0) / a.length;
+    const diff = Math.round(avg(runs.slice(-n)) - avg(runs.slice(0, n)));
+    trend.textContent = diff > 2 ? `📈 Up ${diff} points since your first runs here. The practice is working!`
+      : diff < -2 ? `📉 Down ${-diff} points lately. Try a slower tempo or the warm-up first.`
+        : '➡️ Holding steady. Try Pro difficulty or a harder song to push yourself.';
+  }
+
+  // ------------------------------------------------------------------
+  // Warm-up of the day: a fresh set of vocal exercises every day
+  // ------------------------------------------------------------------
+
+  const EXERCISES = [
+    { name: 'Five-note scale', syl: ['Do', 're', 'mi', 'fa', 'so', 'fa', 'mi', 're', 'do'], iv: [0, 2, 4, 5, 7, 5, 4, 2, 0], b: [1, 1, 1, 1, 1, 1, 1, 1, 2], rest: 2 },
+    { name: 'Arpeggio hop', syl: ['Ya', 'ya', 'ya', 'ya', 'ya', 'ya', 'ya'], iv: [0, 4, 7, 12, 7, 4, 0], b: [1, 1, 1, 1, 1, 1, 2], rest: 2 },
+    { name: 'Lip trill', syl: ['Brrr'], iv: [0, 2, 4, 5, 7, 5, 4, 2, 0], b: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 2], rest: 2, melisma: true },
+    { name: 'Wolf siren', syl: ['Wooo'], iv: [0, 4, 7, 12, 7, 4, 0], b: [0.5, 0.5, 0.5, 2, 0.5, 0.5, 2], rest: 2, melisma: true },
+    { name: 'Long hums', syl: ['Hmmm', 'mmm'], iv: [0, 4], b: [4, 4], rest: 2 },
+    { name: 'Octave leap', syl: ['A-', 'woo', 'a-', 'woo'], iv: [0, 12, 0, 7], b: [1, 3, 1, 3], rest: 2 },
+    { name: 'Staccato ha-ha', syl: ['Ha', 'ha', 'ha', 'ha', 'ha', 'ha', 'ha', 'ha'], iv: [0, 0, 4, 4, 7, 7, 4, 0], b: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.5], rest: 3 },
+    { name: 'Minor scale', syl: ['Noo', 'noo', 'noo', 'noo', 'noo', 'noo', 'noo', 'noo', 'noo'], iv: [0, 2, 3, 5, 7, 5, 3, 2, 0], b: [1, 1, 1, 1, 1, 1, 1, 1, 2], rest: 2 },
+    { name: 'Thirds ladder', syl: ['Mee', 'may', 'mee', 'may', 'mee', 'may', 'mah'], iv: [0, 4, 2, 5, 4, 7, 0], b: [1, 1, 1, 1, 1, 1, 2], rest: 2 },
+  ];
+
+  function seededRandom(str) {
+    let h = 2166136261;
+    for (const ch of str) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+    return () => {
+      h = Math.imul(h ^ (h >>> 15), 2246822507);
+      h = Math.imul(h ^ (h >>> 13), 3266489909);
+      h ^= h >>> 16;
+      return (h >>> 0) / 4294967296;
+    };
+  }
+
+  function dailySong(key = dayKey()) {
+    const rnd = seededRandom(key);
+    const pool = EXERCISES.slice();
+    const chosen = [];
+    while (chosen.length < 4) chosen.push(pool.splice(Math.floor(rnd() * pool.length), 1)[0]);
+    const lines = [];
+    for (const ex of chosen) {
+      for (const root of [60, 62, 64]) {
+        const toks = ex.iv.map((iv, i) => {
+          const syl = ex.melisma ? (i ? '~' : ex.syl[0]) : ex.syl[i];
+          return `${syl}:${midiName(root + iv)}/${ex.b[i]}`;
+        });
+        toks.push(`_/${ex.rest}`);
+        lines.push(toks.join(' '));
+      }
+    }
+    return buildSong({
+      id: 'daily', daily: key, title: 'Warm-up of the Day', artist: chosen.map((e) => e.name).join(' · '),
+      emoji: '☀️', category: 'warmups', difficulty: 1, bpm: 92, beatsPerBar: 4, style: 'warmup',
+      blurb: 'A fresh set of exercises every day.', lines,
+    });
+  }
+
+  function renderDaily() {
+    const s = streakInfo();
+    $('#streak-n').textContent = s.current;
+    $('#streak').classList.toggle('hot', s.today);
+    const song = dailySong();
+    $('#daily-name').textContent = song.artist;
+    const doneDaily = store.get('dailyDone', null) === dayKey();
+    $('#daily-status').textContent = doneDaily ? '✅ Done today. Nice work!'
+      : s.current && !s.today ? `Sing today to keep your ${s.current}-day streak!` : 'About 2 minutes. Wakes up your voice.';
+  }
+
+  // ------------------------------------------------------------------
+  // Party mode: two singers share the mic and take turns
+  // ------------------------------------------------------------------
+
+  const party = { on: false, names: store.get('partyNames', ['Wolf 1', 'Wolf 2']) };
+  function openParty() {
+    $('#pt-name1').value = party.names[0];
+    $('#pt-name2').value = party.names[1];
+    openPanel('party');
+  }
+  function setParty(on) {
+    const n1 = $('#pt-name1').value.trim().slice(0, 16) || 'Wolf 1';
+    const n2 = $('#pt-name2').value.trim().slice(0, 16) || 'Wolf 2';
+    party.names = [n1, n2];
+    store.set('partyNames', party.names);
+    party.on = on;
+    document.body.classList.toggle('party-mode', on);
+    $('#btn-party').setAttribute('aria-pressed', String(on));
+    $('#btn-party').textContent = on ? `👥 Party: ${n1} vs ${n2}` : '👥 Party mode';
+    closePanel('party');
+    if (on) toast(`🎉 Party on! ${n1} and ${n2} take turns line by line. Pick a song (Duets work great).`, true);
+    else toast('👥 Party mode off', true);
+    if (cur && screen === 'stage' && !P.playing) openStage(cur.song);
+  }
+
+  function partyResults() {
+    const p = cur.party;
+    const acc = [0, 1].map((i) => (p.d[i] ? Math.round((100 * p.s[i]) / p.d[i]) : 0));
+    const win = p.score[0] === p.score[1] ? -1 : p.score[0] > p.score[1] ? 0 : 1;
+    return { acc, win };
+  }
+
+  function renderPartyResults() {
+    const box = $('#rs-party');
+    box.hidden = !cur.party || !mic.on;
+    if (box.hidden) return;
+    const p = cur.party;
+    const { acc, win } = partyResults();
+    box.innerHTML = '<h4></h4><div class="pr-row"></div>';
+    $('h4', box).textContent = win < 0 ? '🤝 It’s a tie! Howl together!' : `🏆 ${p.names[win]} wins!`;
+    const row = $('.pr-row', box);
+    [0, 1].forEach((i) => {
+      const d = document.createElement('div');
+      d.className = 'pr p' + i + (i === win ? ' win' : '');
+      d.innerHTML = '<small></small><b></b><span></span>';
+      $('small', d).textContent = (i === win ? '👑 ' : '') + p.names[i];
+      $('b', d).textContent = p.score[i].toLocaleString();
+      $('span', d).textContent = acc[i] + '% accuracy';
+      row.appendChild(d);
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Lyrics-only TV view: giant lyrics for singing in front of a crowd
+  // ------------------------------------------------------------------
+
+  let tvFull = false;
+  function setTV(on) {
+    if (on === document.body.classList.contains('tv')) return;
+    document.body.classList.toggle('tv', on);
+    $('#btn-tv').setAttribute('aria-pressed', String(on));
+    forgetSpots();
+    if (cur) cur.li = -1; // re-render the line at the new size
+    const fs = document.documentElement;
+    if (on && fs.requestFullscreen && !document.fullscreenElement) {
+      fs.requestFullscreen().then(() => { tvFull = true; }).catch(() => { /* fine without fullscreen */ });
+    } else if (!on && tvFull && document.fullscreenElement) {
+      tvFull = false;
+      document.exitFullscreen().catch(() => {});
+    }
+    if (on) award('tv');
+  }
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && tvFull) { tvFull = false; setTV(false); }
+  });
+
+  // ------------------------------------------------------------------
+  // Share card: a picture of your result to save or send
+  // ------------------------------------------------------------------
+
+  function wrapText(g, text, maxW) {
+    const words = text.split(' ');
+    const lines = [];
+    let line = '';
+    for (const w of words) {
+      const t = line ? line + ' ' + w : w;
+      if (g.measureText(t).width > maxW && line) { lines.push(line); line = w; } else line = t;
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
+
+  function drawShareCard() {
+    const song = cur.song;
+    const r = cur.result;
+    const c = document.createElement('canvas');
+    c.width = 1080;
+    c.height = 1350;
+    const g = c.getContext('2d');
+    const bg = g.createLinearGradient(0, 0, 0, 1350);
+    bg.addColorStop(0, '#3b1670');
+    bg.addColorStop(1, '#0d0820');
+    g.fillStyle = bg;
+    g.fillRect(0, 0, 1080, 1350);
+    const glow = g.createRadialGradient(860, 160, 20, 860, 160, 700);
+    glow.addColorStop(0, 'rgba(255,79,216,0.45)');
+    glow.addColorStop(1, 'rgba(255,79,216,0)');
+    g.fillStyle = glow;
+    g.fillRect(0, 0, 1080, 1350);
+    // sparkles
+    const rnd = seededRandom(song.id + r.acc);
+    for (let i = 0; i < 70; i++) {
+      g.fillStyle = `rgba(255,255,255,${0.15 + rnd() * 0.5})`;
+      g.beginPath();
+      g.arc(rnd() * 1080, rnd() * 1350, 1 + rnd() * 3, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.textAlign = 'center';
+    const display = "'Bungee', Impact, sans-serif";
+    const body = "'Nunito', system-ui, sans-serif";
+    g.fillStyle = '#ffd23f';
+    g.font = `64px ${display}`;
+    g.fillText('🐺 KARAOKE WOLF', 540, 120);
+    g.font = '150px serif';
+    g.fillText(song.emoji, 540, 310);
+    g.fillStyle = '#f4f0ff';
+    g.font = `900 66px ${body}`;
+    wrapText(g, song.title, 940).slice(0, 2).forEach((l, i) => g.fillText(l, 540, 410 + i * 76));
+    const noMic = !!r.noMic;
+    const gradeColor = { S: '#ffd23f', A: '#4dff91', B: '#3ee8ff', C: '#ff9f43', D: '#ff5c7a' }[r.grade] || '#fff';
+    if (cur.party && !noMic) {
+      const p = cur.party;
+      const { acc, win } = partyResults();
+      g.font = `900 54px ${body}`;
+      g.fillStyle = '#ffd23f';
+      g.fillText(win < 0 ? '🤝 A perfect tie!' : `🏆 ${p.names[win]} wins!`, 540, 610);
+      [0, 1].forEach((i) => {
+        const x = 290 + i * 500;
+        g.fillStyle = 'rgba(255,255,255,0.08)';
+        g.fillRect(x - 220, 670, 440, 340);
+        g.fillStyle = i ? '#ff4fd8' : '#3ee8ff';
+        g.font = `900 48px ${body}`;
+        g.fillText(p.names[i], x, 750);
+        g.fillStyle = '#f4f0ff';
+        g.font = `90px ${display}`;
+        g.fillText(p.score[i].toLocaleString(), x, 880);
+        g.font = `700 40px ${body}`;
+        g.fillStyle = '#b3a8d6';
+        g.fillText(acc[i] + '% accuracy', x, 960);
+      });
+    } else {
+      g.fillStyle = gradeColor;
+      g.font = `300px ${display}`;
+      g.fillText(noMic ? '🎤' : r.grade, 540, 790);
+      g.font = `900 52px ${body}`;
+      g.fillText(noMic ? 'Shower Singer 🚿' : GRADES.find((x) => x.g === r.grade).title, 540, 870);
+      const stats = [['Score', cur.score.toLocaleString()], ['Accuracy', noMic ? '—' : r.acc + '%'], ['Best combo', String(cur.maxCombo)]];
+      stats.forEach(([k, v], i) => {
+        const x = 200 + i * 340;
+        g.fillStyle = 'rgba(255,255,255,0.08)';
+        g.fillRect(x - 150, 930, 300, 160);
+        g.fillStyle = '#b3a8d6';
+        g.font = `700 34px ${body}`;
+        g.fillText(k, x, 985);
+        g.fillStyle = '#f4f0ff';
+        g.font = `60px ${display}`;
+        g.fillText(v, x, 1060);
+      });
+    }
+    g.fillStyle = '#b3a8d6';
+    g.font = `700 36px ${body}`;
+    const s = streakInfo();
+    const extra = [];
+    if (cur.holds && cur.holds.vibrato) extra.push(`🌊 ${cur.holds.vibrato} vibrato`);
+    if (cur.holds && cur.holds.steady) extra.push(`🪨 ${cur.holds.steady} steady holds`);
+    if (s.current > 1) extra.push(`🔥 ${s.current}-day streak`);
+    extra.push(`🏅 ${earned.size} badges`);
+    g.fillText(extra.join('   '), 540, 1170);
+    g.font = `700 32px ${body}`;
+    g.fillText(new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }) + ' · Sing like nobody’s howling', 540, 1270);
+    return c;
+  }
+
+  async function shareCard() {
+    if (!cur || !cur.result) return;
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    const c = drawShareCard();
+    const blob = await new Promise((res) => c.toBlob(res, 'image/png'));
+    if (!blob) return toast('Could not make the picture, sorry!', true);
+    const name = `karaoke-wolf-${cur.song.id}.png`;
+    const file = typeof File === 'function' ? new File([blob], name, { type: 'image/png' }) : null;
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: 'Karaoke Wolf', text: `🐺 My Karaoke Wolf score on "${cur.song.title}"!` });
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast('🖼 Share card saved to your downloads!', true);
+  }
+
+  // ------------------------------------------------------------------
+  // Mic delay test: play clicks, hear when they (or your claps) arrive
+  // ------------------------------------------------------------------
+
+  let latTesting = false;
+  async function latencyTest() {
+    if (latTesting) return;
+    if (!mic.on && !(await enableMic())) return;
+    latTesting = true;
+    const status = $('#lat-status');
+    const btn = $('#set-lattest');
+    btn.disabled = true;
+    status.textContent = '👂 Listening... clap on each click, or just let the mic hear them through your speakers.';
+    eng.ensure();
+    const N = 8;
+    const gap = 0.6;
+    const t0 = eng.now + 0.8;
+    const clicks = [];
+    for (let i = 0; i < N; i++) { clicks.push(t0 + i * gap); eng.click(t0 + i * gap, i % 4 === 0, eng.sfxGain); }
+    const onsets = [];
+    let floor = 0.004;
+    let above = false;
+    let lastOn = -1;
+    await new Promise((done) => {
+      const iv = setInterval(() => {
+        const t = eng.now;
+        const r = mic.rms();
+        if (t < t0 - 0.1) floor = Math.max(0.004, floor * 0.9 + r * 0.1);
+        const thr = Math.max(0.03, floor * 5);
+        if (r > thr && !above && t - lastOn > 0.25) { onsets.push(t); lastOn = t; }
+        above = r > thr * 0.6;
+        if (t > t0 + N * gap + 0.5) { clearInterval(iv); done(); }
+      }, 4);
+    });
+    const delays = [];
+    for (const c of clicks) {
+      const o = onsets.find((x) => x > c - 0.1 && x < c + 0.5);
+      if (o != null) delays.push(o - c);
+    }
+    latTesting = false;
+    btn.disabled = false;
+    if (delays.length < 4) {
+      status.textContent = '🤔 I couldn’t hear enough clicks. Turn the volume up (or clap louder) and try again.';
+      return;
+    }
+    delays.sort((a, b) => a - b);
+    const ms = clamp(Math.round((delays[delays.length >> 1] * 1000) / 10) * 10, 0, 400);
+    setLatency(ms);
+    status.textContent = `✅ Your mic delay is about ${ms} ms. Scoring now lines up with your voice.`;
+  }
+
+  function setLatency(ms) {
+    settings.latency = ms;
+    saveSettings();
+    $('#set-latency').value = ms;
+    $('#out-latency').textContent = ms + ' ms';
+  }
+
+  // ------------------------------------------------------------------
+  // Song Maker: write your own songs
+  // ------------------------------------------------------------------
+
+  const maker = { beats: 1, editing: null, queue: [] };
+
+  function makerDef() {
+    const title = $('#mk-title').value.trim() || 'My Song';
+    return {
+      id: maker.editing || 'my-draft',
+      title,
+      artist: 'Written by you',
+      emoji: $('#mk-emoji').value.trim() || '🎶',
+      difficulty: 2,
+      bpm: clamp(parseInt($('#mk-bpm').value, 10) || 100, 50, 200),
+      beatsPerBar: +$('#mk-bpb').value || 4,
+      style: $('#mk-style').value,
+      blurb: 'Made in the Song Maker.',
+      lines: $('#mk-lines').value.split('\n').map((l) => l.trim()).filter(Boolean),
+    };
+  }
+
+  function makerCheck() {
+    const def = makerDef();
+    const err = $('#mk-error');
+    if (!def.lines.length) { err.textContent = 'Add at least one line: type some words, then tap a key for each syllable.'; return null; }
+    try {
+      const song = buildSong(Object.assign({}, def, { category: 'mine', mine: true }));
+      err.textContent = `✓ ${def.lines.length} line${def.lines.length > 1 ? 's' : ''}, ${song.notes.length} notes, ${fmtTime(song.seconds)} long.`;
+      err.classList.remove('bad');
+      return { def, song };
+    } catch (e) {
+      err.textContent = '⚠️ ' + e.message.replace('Bad token', 'I can’t read').replace('Bad note', 'Unknown note') + '. Each piece should look like word:C4/1.';
+      err.classList.add('bad');
+      return null;
+    }
+  }
+
+  function makerSaveDraft() {
+    store.set('makerDraft', { def: makerDef(), editing: maker.editing, words: $('#mk-words').value });
+  }
+
+  function makerLoad(def, editing) {
+    maker.editing = editing || null;
+    $('#mk-title').value = def.title || '';
+    $('#mk-emoji').value = def.emoji || '🎶';
+    $('#mk-bpm').value = def.bpm || 100;
+    $('#mk-bpb').value = String(def.beatsPerBar || 4);
+    $('#mk-style').value = def.style || 'pop';
+    $('#mk-lines').value = (def.lines || []).join('\n');
+    $('#mk-words').value = '';
+    makerWords();
+    $('#mk-save').textContent = editing ? '💾 Save changes' : '💾 Save song';
+    $('#mk-error').textContent = '';
+  }
+
+  // Split the typed words into syllables; each key you tap uses the next one.
+  function makerWords() {
+    maker.queue = $('#mk-words').value.trim().split(/\s+/).filter(Boolean).flatMap((w) => {
+      const parts = w.split('-').filter(Boolean);
+      return parts.map((p, i) => (i < parts.length - 1 ? p + '-' : p));
+    }).map((p) => p.replace(/[:/\s]/g, ''));
+    $('#mk-next').textContent = maker.queue[0] ? maker.queue[0].replace(/-$/, '') : 'la (type some words above)';
+  }
+
+  function makerAppend(tok) {
+    const ta = $('#mk-lines');
+    const lines = ta.value.replace(/\s+$/, '').split('\n');
+    if (lines.length === 1 && !lines[0]) lines[0] = tok;
+    else lines[lines.length - 1] = (lines[lines.length - 1] + ' ' + tok).trim();
+    ta.value = lines.join('\n');
+    ta.scrollTop = ta.scrollHeight;
+    makerSaveDraft();
+    makerCheck();
+  }
+
+  function makerKey(m) {
+    eng.ensure();
+    applyVolumes();
+    const syl = maker.queue.shift() || 'la';
+    singNote({ v: vowelOf(syl), on: true }, m, eng.now + 0.02, Math.min(1.2, maker.beats * 0.45));
+    makerAppend(`${syl}:${midiName(m)}/${maker.beats}`);
+    $('#mk-words').value = maker.queue.join(' ').replace(/- /g, '-');
+    makerWords();
+  }
+
+  function renderMine() {
+    const box = $('#mk-list');
+    box.innerHTML = '';
+    const defs = store.get('mySongs', []);
+    $('#mk-none').hidden = defs.length > 0;
+    for (const def of defs) {
+      const row = document.createElement('div');
+      row.className = 'mk-song';
+      row.innerHTML = '<span class="mk-e"></span><b></b><div class="row"><button class="btn mini primary sing">▶ Sing</button><button class="btn mini edit">✏️ Edit</button><button class="btn mini ghost danger del">🗑</button></div>';
+      $('.mk-e', row).textContent = def.emoji;
+      $('b', row).textContent = def.title;
+      $('.del', row).setAttribute('aria-label', `Delete ${def.title}`);
+      $('.sing', row).addEventListener('click', () => { const s = byId(def.id); if (s) openStage(s); });
+      $('.edit', row).addEventListener('click', () => { makerLoad(def, def.id); makerSaveDraft(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+      $('.del', row).addEventListener('click', () => {
+        if (!confirm(`Delete your song "${def.title}"?`)) return;
+        store.set('mySongs', store.get('mySongs', []).filter((d) => d.id !== def.id));
+        if (maker.editing === def.id) maker.editing = null;
+        loadMine();
+        renderMine();
+      });
+      box.appendChild(row);
+    }
+  }
+
+  (function wireMaker() {
+    buildKeys($('#mk-keys'), 55, 79);
+    $('#mk-keys').addEventListener('click', (e) => { const k = e.target.closest('[data-m]'); if (k) makerKey(+k.dataset.m); });
+    $$('#mk-lens button').forEach((b) => b.addEventListener('click', () => {
+      maker.beats = +b.dataset.beats;
+      $$('#mk-lens button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    }));
+    $('#mk-words').addEventListener('input', () => { makerWords(); makerSaveDraft(); });
+    $('#mk-rest').addEventListener('click', () => makerAppend(`_/${maker.beats}`));
+    $('#mk-undo').addEventListener('click', () => {
+      const ta = $('#mk-lines');
+      const lines = ta.value.replace(/\s+$/, '').split('\n');
+      const last = lines[lines.length - 1].split(/\s+/).filter(Boolean);
+      const gone = last.pop();
+      if (!last.length && lines.length > 1) lines.pop(); else lines[lines.length - 1] = last.join(' ');
+      ta.value = lines.join('\n');
+      // put the syllable back at the front of the queue
+      if (gone && !gone.startsWith('_')) {
+        const syl = gone.split(':')[0];
+        $('#mk-words').value = (syl + ' ' + $('#mk-words').value).replace(/- /g, '-').trim();
+        makerWords();
+      }
+      makerSaveDraft();
+    });
+    $('#mk-newline').addEventListener('click', () => {
+      const ta = $('#mk-lines');
+      if (ta.value.trim() && !ta.value.endsWith('\n')) ta.value = ta.value.replace(/\s+$/, '') + '\n';
+      makerSaveDraft();
+      $('#mk-words').focus();
+    });
+    $('#mk-hear').addEventListener('click', () => {
+      const ok = makerCheck();
+      if (!ok) return;
+      const line = ok.song.lines[ok.song.lines.length - 1];
+      eng.ensure();
+      applyVolumes();
+      eng.stopAll();
+      const spb = 60 / ok.song.bpm;
+      const t0 = eng.now + 0.1 - line.start * spb;
+      for (const n of line.notes) singNote({ v: vowelOf(n.syl.text), on: n.syl.notes[0] === n }, n.midi, t0 + n.t * spb, n.d * spb);
+    });
+    ['#mk-title', '#mk-emoji', '#mk-bpm', '#mk-bpb', '#mk-style', '#mk-lines'].forEach((id) => $(id).addEventListener('input', makerSaveDraft));
+    $('#mk-lines').addEventListener('change', makerCheck);
+    $('#mk-try').addEventListener('click', () => {
+      const ok = makerCheck();
+      if (!ok) return;
+      ok.song.draft = true;
+      openStage(ok.song);
+    });
+    $('#mk-save').addEventListener('click', () => {
+      const ok = makerCheck();
+      if (!ok) return;
+      const defs = store.get('mySongs', []);
+      const def = Object.assign({}, ok.def, { id: maker.editing || 'my-' + Date.now().toString(36) });
+      const i = defs.findIndex((d) => d.id === def.id);
+      if (i >= 0) defs[i] = def; else defs.push(def);
+      store.set('mySongs', defs);
+      maker.editing = def.id;
+      $('#mk-save').textContent = '💾 Save changes';
+      loadMine();
+      renderMine();
+      makerSaveDraft();
+      award('maker');
+      toast(`💾 "${def.title}" saved! Find it under ✏️ My songs.`, true);
+    });
+    $('#mk-new').addEventListener('click', () => {
+      if ($('#mk-lines').value.trim() && !confirm('Start a new song? Unsaved changes to this one will be lost.')) return;
+      makerLoad({ title: '', emoji: '🎶', bpm: 100, beatsPerBar: 4, style: 'pop', lines: [] }, null);
+      makerSaveDraft();
+    });
+    const d = store.get('makerDraft', null);
+    makerLoad(d ? d.def : { title: '', emoji: '🎶', bpm: 100, beatsPerBar: 4, style: 'pop', lines: [] }, d && d.editing);
+    if (d && d.words) { $('#mk-words').value = d.words; makerWords(); }
+  })();
+
+  // ------------------------------------------------------------------
   // Main loop
   // ------------------------------------------------------------------
 
@@ -2036,7 +2900,16 @@
   $('#btn-quick').addEventListener('click', () => openStage(pick(LIB.filter((s) => s.category !== 'warmups'))));
 
   $('#btn-mic').addEventListener('click', () => (mic.on ? disableMic() : enableMic().then((ok) => ok && cur && screen === 'stage' && mc('intro', true))));
-  $('#btn-back').addEventListener('click', () => show('home'));
+  $('#btn-back').addEventListener('click', () => show(cur && cur.song.draft ? 'maker' : 'home'));
+  $('#btn-daily').addEventListener('click', () => openStage(dailySong()));
+  $('#btn-party').addEventListener('click', openParty);
+  $('#pt-on').addEventListener('click', () => setParty(true));
+  $('#pt-off').addEventListener('click', () => setParty(false));
+  $('#btn-tv').addEventListener('click', () => setTV(!document.body.classList.contains('tv')));
+  $('#tv-exit').addEventListener('click', () => setTV(false));
+  $('#tv-play').addEventListener('click', togglePlay);
+  $('#rs-card').addEventListener('click', shareCard);
+  $('#pg-song').addEventListener('change', renderProgress);
   $('#btn-play').addEventListener('click', togglePlay);
   $('#btn-restart').addEventListener('click', () => cur && restart());
   $('#btn-loop').addEventListener('click', () => {
@@ -2215,12 +3088,15 @@
     setEls.echo.checked = settings.echo;
     setEls.ding.checked = settings.ding;
     setEls.disco.checked = settings.disco;
+    setLatency(settings.latency || 0);
     openPanel('settings');
   }
   $('#btn-settings').addEventListener('click', openSettings);
   $('#set-close').addEventListener('click', () => closePanel('settings'));
   setEls.diff.addEventListener('change', () => { settings.difficulty = setEls.diff.value; saveSettings(); });
   setEls.octave.addEventListener('change', () => { settings.octaveFree = setEls.octave.checked; saveSettings(); });
+  $('#set-latency').addEventListener('input', () => setLatency(+$('#set-latency').value));
+  $('#set-lattest').addEventListener('click', latencyTest);
   setEls.ding.addEventListener('change', () => { settings.ding = setEls.ding.checked; saveSettings(); });
   setEls.disco.addEventListener('change', () => setDisco(setEls.disco.checked));
   setEls.echo.addEventListener('change', () => {
@@ -2238,8 +3114,10 @@
     }
   });
   $('#set-reset').addEventListener('click', () => {
-    if (!confirm('Reset all scores, badges and saved keys?')) return;
+    if (!confirm('Reset all scores, badges, progress history, streaks and saved keys? (Your own songs and takes stay.)')) return;
     ['best', 'badges', 'done', 'keys', 'sfxCount', 'matchBest'].forEach((k) => store.set(k, k === 'badges' || k === 'done' ? [] : k === 'sfxCount' || k === 'matchBest' ? 0 : {}));
+    ['history', 'days'].forEach((k) => store.set(k, []));
+    store.set('dailyDone', null);
     earned.clear();
     match.best = 0;
     $('#mt-best').textContent = 0;
@@ -2251,7 +3129,9 @@
   addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (isOpen('settings')) closePanel('settings');
+      else if (isOpen('party')) closePanel('party');
       else if (isOpen('results')) closePanel('results');
+      else if (document.body.classList.contains('tv')) setTV(false);
       else if (isOpen('sheet')) closePanel('sheet');
       else if (screen !== 'home' && !e.target.matches('input, select, textarea')) show('home');
       return;
@@ -2259,13 +3139,14 @@
     if (e.target.matches('input, select, textarea')) return;
     // leave browser shortcuts (Ctrl/Cmd+R reload, etc.) alone
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (screen !== 'stage' || isOpen('results') || isOpen('settings')) return;
+    if (screen !== 'stage' || isOpen('results') || isOpen('settings') || isOpen('party')) return;
     // inside the lyric sheet, Space/Enter press the focused line
     if (isOpen('sheet') && $('#sheet').contains(e.target) && (e.key === ' ' || e.key === 'Enter')) return;
     if (e.key === ' ') { e.preventDefault(); togglePlay(); }
     else if (e.key === 'r' || e.key === 'R') restart();
     else if (e.key === 'l' || e.key === 'L') $('#btn-loop').click();
     else if (e.key === 'd' || e.key === 'D') setDisco(!settings.disco);
+    else if (e.key === 't' || e.key === 'T') setTV(!document.body.classList.contains('tv'));
     else if (e.key === 'ArrowUp') changeKey(1);
     else if (e.key === 'ArrowDown') changeKey(-1);
     else if (e.key >= '1' && e.key <= '6') {
@@ -2309,5 +3190,6 @@
   }
 
   // Exposed for tests and curious wolves.
-  window.KaraokeWolf = { LIB, buildSong, parseTokens, noteToMidi, state: () => cur, beatNow, tune, eng };
+  window.KaraokeWolf = { LIB, mine: () => MINE, buildSong, parseTokens, noteToMidi, state: () => cur, beatNow, tune, eng,
+    dailySong, streakInfo, analyzeHold, settings };
 })();
