@@ -35,6 +35,7 @@ It runs entirely in your browser: no server, no account, no install.
 - **👥 Party mode**: two singers share the mic and take turns line by line (in duets, each sings their own part). Live scoreboard and a winner at the end.
 - **📺 TV view** (key T): giant lyrics only, fullscreen, for singing to a room.
 - **🖼 Share card**: a picture of your score, grade and streak to save or send.
+- **📤 Share** (top bar) sends the app link, and **📣 Share score** sends your result, through the phone's share sheet (or copies it).
 
 **✏️ Song Maker**
 - Type the words, pick a note length, and tap a key for each syllable. The band is generated automatically. Try it, save it, and find it under **✏️ My songs**. Your songs stay on your device.
